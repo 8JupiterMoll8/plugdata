@@ -274,6 +274,12 @@ public:
     int mcpNoteHover = -1;             // hovered note index (-1 = none)
     bool mcpNoteHoverClose = false;    // hovering the dismiss "x"
 
+    // PRD Copilot: Adobe-style floating selection prompt taskbar
+    std::unique_ptr<juce::TextEditor> mcpSelectionPill;
+    NVGImage mcpSelectionPillRenderer;
+    void updateSelectionPill();
+    void hideSelectionPill();
+
     Value isGraphChild = SynchronousValue(var(false));
     Value hideNameAndArgs = SynchronousValue(var(false));
     Value xRange = SynchronousValue();

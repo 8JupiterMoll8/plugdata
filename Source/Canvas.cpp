@@ -884,6 +884,16 @@ void Canvas::performRender(NVGcontext* nvg, Rectangle<int> invalidRegion)
                            nvgRGBA(22, 22, 28, 255), nvgRGBA(74, 158, 255, 255), 4.0f);
         mcpNoteRenderer.renderJUCEComponent(nvg, *mcpNoteEditor, zoom * editor->getRenderScale());
     }
+
+    // PRD Copilot: draw the floating Adobe-style selection prompt pill
+    if (mcpSelectionPill && mcpSelectionPill->isVisible()) {
+        NVGScopedState scopedPill(nvg);
+        auto const pb = mcpSelectionPill->getBounds();
+        nvgTranslate(nvg, static_cast<float>(pb.getX()), static_cast<float>(pb.getY()));
+        nvgDrawRoundedRect(nvg, 0, 0, static_cast<float>(pb.getWidth()), static_cast<float>(pb.getHeight()),
+                           nvgRGBA(18, 20, 26, 248), nvgRGBA(74, 158, 255, 200), 16.0f);
+        mcpSelectionPillRenderer.renderJUCEComponent(nvg, *mcpSelectionPill, zoom * editor->getRenderScale());
+    }
     // PRD overlay: ghost/preview of PROPOSED (uncommitted) changes. Drawn above
     // the patch, never part of it — the artist sees the change before it's real.
     if (pd && shouldShowAIGhosts() && !pd->getMcpGhosts().empty()) {
@@ -1679,11 +1689,17 @@ bool Canvas::isPointOverNote(Point<int> canvasPt) const
     }
     if (mcpNoteEditor && mcpNoteEditor->isVisible() && mcpNoteEditor->getBounds().contains(canvasPt))
         return true;
+    if (mcpSelectionPill && mcpSelectionPill->isVisible() && mcpSelectionPill->getBounds().contains(canvasPt))
+        return true;
     return false;
 }
 
 bool Canvas::handleNoteClick(Point<int> canvasPt)
 {
+    if (mcpSelectionPill && mcpSelectionPill->isVisible() && mcpSelectionPill->getBounds().contains(canvasPt)) {
+        mcpSelectionPill->grabKeyboardFocus();
+        return true;
+    }
     if (!pd || pd->getMcpAnnotations().empty()) return false;
     auto const pt = canvasPt.toFloat();
     auto anns = pd->getMcpAnnotations();
@@ -2105,6 +2121,7 @@ void Canvas::updateSidebarSelection()
         }
 
         editor->sidebar->showParameters(toShow, allParameters, showOnSelect);
+        updateSelectionPill();
     });
 }
 
@@ -2204,6 +2221,7 @@ void Canvas::deselectAll(bool const broadcastChange)
 
     selectedComponents.deselectAll();
     editor->sidebar->hideParameters();
+    hideSelectionPill();
 
     if (!broadcastChange) {
         // Add back the listener, but make sure it's added back 'after' the last event on the message queue
@@ -2213,8 +2231,98 @@ void Canvas::deselectAll(bool const broadcastChange)
 
 void Canvas::hideAllActiveEditors()
 {
+    hideSelectionPill();
     for (auto* object : objects) {
         object->hideEditor();
+    }
+}
+
+void Canvas::updateSelectionPill()
+{
+    if (isGraph || getValue<bool>(locked) || presentationMode.getValue()) {
+        hideSelectionPill();
+        return;
+    }
+
+    auto selectedObjects = getSelectionOfType<Object>();
+    if (selectedObjects.empty()) {
+        hideSelectionPill();
+        return;
+    }
+
+    Rectangle<int> selectedBounds;
+    for (auto const* obj : selectedObjects) {
+        selectedBounds = selectedBounds.getUnion(obj->getBounds());
+    }
+    int const pillW = 340;
+    int const pillH = 32;
+    int pillX = selectedBounds.getCentreX() - pillW / 2;
+    int pillY = selectedBounds.getBottom() + 14;
+
+    if (viewport) {
+        auto const viewRect = viewport->getViewArea();
+        pillX = jlimit(viewRect.getX() + 10, jmax(viewRect.getX() + 10, viewRect.getRight() - pillW - 10), pillX);
+        pillY = jlimit(viewRect.getY() + 10, jmax(viewRect.getY() + 10, viewRect.getBottom() - pillH - 40), pillY);
+    }
+
+    if (!mcpSelectionPill) {
+        mcpSelectionPill = std::make_unique<juce::TextEditor>();
+        mcpSelectionPill->setMultiLine(false);
+        mcpSelectionPill->setReturnKeyStartsNewLine(false);
+        mcpSelectionPill->setWantsKeyboardFocus(true);
+        mcpSelectionPill->setTextToShowWhenEmpty(juce::String::fromUTF8("✨ Ask AI on selection... (Enter to send)"), juce::Colour(0x99ffffff));
+        mcpSelectionPill->setColour(juce::TextEditor::backgroundColourId, juce::Colour(0xff16161c));
+        mcpSelectionPill->setColour(juce::TextEditor::textColourId, juce::Colours::white);
+        mcpSelectionPill->setColour(juce::TextEditor::outlineColourId, juce::Colour(0xff4a9eff));
+        mcpSelectionPill->setColour(juce::TextEditor::focusedOutlineColourId, juce::Colour(0xff4a9eff));
+        mcpSelectionPill->setColour(juce::TextEditor::highlightColourId, juce::Colour(0xff4a9eff));
+        mcpSelectionPill->setColour(juce::CaretComponent::caretColourId, juce::Colours::white);
+
+        mcpSelectionPill->onReturnKey = [this] {
+            if (!mcpSelectionPill || !pd) return;
+            juce::String prompt = mcpSelectionPill->getText().trim();
+            if (prompt.isEmpty()) return;
+
+            auto selObjs = getSelectionOfType<Object>();
+            juce::StringArray targetIds;
+            for (auto* obj : selObjs) {
+                if (auto* ptr = obj->getPointer()) {
+                    juce::String tid = pd->getStableId(ptr);
+                    if (tid.isNotEmpty()) targetIds.add(tid);
+                    else targetIds.add(obj->getType(false) + "_" + String(objects.index_of(obj)));
+                }
+            }
+
+            if (auto* br = pd->getMCPBridge()) {
+                br->sendSelectionPrompt(prompt, targetIds);
+            }
+
+            mcpSelectionPill->setText(juce::String(), false);
+            hideSelectionPill();
+            repaint();
+        };
+
+        mcpSelectionPill->onEscapeKey = [this] {
+            if (mcpSelectionPill) {
+                mcpSelectionPill->setText(juce::String(), false);
+                hideSelectionPill();
+            }
+        };
+
+        addAndMakeVisible(*mcpSelectionPill);
+    }
+
+    mcpSelectionPill->setBounds(pillX, pillY, pillW, pillH);
+    mcpSelectionPill->setVisible(true);
+    mcpSelectionPill->toFront(true);
+    repaint();
+}
+
+void Canvas::hideSelectionPill()
+{
+    if (mcpSelectionPill && mcpSelectionPill->isVisible()) {
+        mcpSelectionPill->setVisible(false);
+        repaint();
     }
 }
 

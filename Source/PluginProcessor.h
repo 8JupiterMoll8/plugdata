@@ -59,6 +59,15 @@ public:
 
     MCPBridge* getMCPBridge() const { return mcpBridge.get(); }
     juce::String getMcpBridgeStatus() const;
+    juce::String getStableId(t_gobj* g) const
+    {
+        for (auto const& [key, m] : mcpStableObjectMap) {
+            for (auto const& [id, ptr] : m) {
+                if (ptr == g) return juce::String(id);
+            }
+        }
+        return {};
+    }
     void sendMCPReply(const String& replyAddr, const SmallArray<pd::Atom>& atoms);
 
     bool hasMcpTransaction(t_canvas* cnv) const;

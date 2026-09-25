@@ -10664,6 +10664,19 @@ void MCPBridge::sendPrompt(const juce::String& promptText)
     sender.send(msg);
 }
 
+void MCPBridge::sendSelectionPrompt(const juce::String& promptText, const juce::StringArray& targetTempIds)
+{
+    if (!active.load()) return;
+
+    juce::OSCMessage msg { juce::OSCAddressPattern("/pd/ui/prompt") };
+    msg.addArgument(promptText);
+    msg.addArgument(static_cast<int>(targetTempIds.size()));
+    for (auto const& id : targetTempIds) {
+        msg.addArgument(id);
+    }
+    sender.send(msg);
+}
+
 void MCPBridge::sendReply(const juce::String& addressPattern, const juce::Array<juce::var>& args)
 {
     if (!active.load()) return;
