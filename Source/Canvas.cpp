@@ -436,6 +436,7 @@ void Canvas::changeListenerCallback(ChangeBroadcaster* c)
         if (isSelectedDifferent(selectedComponents, previousSelectedComponents)) {
             previousSelectedComponents = selectedComponents;
             editor->updateSelection(this);
+            updateSelectionPill();
         }
     }
 }
@@ -1677,6 +1678,10 @@ void Canvas::mouseExit(MouseEvent const& e)
 
 bool Canvas::isPointOverNote(Point<int> canvasPt) const
 {
+    if (mcpSelectionPill && mcpSelectionPill->isVisible() && mcpSelectionPill->getBounds().contains(canvasPt))
+        return true;
+    if (mcpNoteEditor && mcpNoteEditor->isVisible() && mcpNoteEditor->getBounds().contains(canvasPt))
+        return true;
     if (!pd || pd->getMcpAnnotations().empty()) return false;
     auto const pt = canvasPt.toFloat();
     auto anns = pd->getMcpAnnotations();
@@ -1687,10 +1692,6 @@ bool Canvas::isPointOverNote(Point<int> canvasPt) const
         if (Rectangle<float>(tx, ty, tw, 18.0f).contains(pt))
             return true;
     }
-    if (mcpNoteEditor && mcpNoteEditor->isVisible() && mcpNoteEditor->getBounds().contains(canvasPt))
-        return true;
-    if (mcpSelectionPill && mcpSelectionPill->isVisible() && mcpSelectionPill->getBounds().contains(canvasPt))
-        return true;
     return false;
 }
 
@@ -2251,8 +2252,15 @@ void Canvas::updateSelectionPill()
     }
 
     Rectangle<int> selectedBounds;
+    bool first = true;
     for (auto const* obj : selectedObjects) {
-        selectedBounds = selectedBounds.getUnion(obj->getBounds());
+        if (!obj) continue;
+        if (first) {
+            selectedBounds = obj->getBounds();
+            first = false;
+        } else {
+            selectedBounds = selectedBounds.getUnion(obj->getBounds());
+        }
     }
     int const pillW = 340;
     int const pillH = 32;
