@@ -89,7 +89,7 @@ void MCPBridge::pdObjRelabel(const juce::String& action, const juce::OSCMessage&
             auto const textBefore = mcpAnswerBoxText(g); // fork night A: the after-answer's "2400 was"
             binbuf_clear(t->te_binbuf);
             binbuf_text(t->te_binbuf, newText.toRawUTF8(), newText.getNumBytesAsUTF8());
-            processor->getMcp()->answerMarks.noteChanged(cnv, g, g, textBefore, mcpAnswerBoxText(g), mcpAnswerNowMs());
+            processor->getMcp()->answerMarks.noteChanged(cnv, g, g, textBefore, mcpAnswerBoxText(g), mcp::answerNowMs());
             canvas_dirty(cnv, 1);
             processor->getMcp()->restampAfterAiChange(g, intact);
             ok = 1;

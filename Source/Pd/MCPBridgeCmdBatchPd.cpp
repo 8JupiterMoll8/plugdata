@@ -250,7 +250,7 @@ void mcp::BatchJob::editPhase(const std::string& canonStr)
                             "class could not be created — object left as an error box (check the external/library)" });
                     } else {
                         edited++;
-                        processor->getMcp()->answerMarks.noteChanged(cnv, obj, newObj, textBefore, mcpAnswerBoxText(newObj), mcpAnswerNowMs());
+                        processor->getMcp()->answerMarks.noteChanged(cnv, obj, newObj, textBefore, mcpAnswerBoxText(newObj), mcp::answerNowMs());
                     }
                 }
             }
@@ -407,7 +407,7 @@ void mcp::BatchJob::createPhase(const std::string& canonStr)
                 if (bound == mcp::IdentityService::BindResult::Bound && preCreate.count(no.ptr) == 0) {
                     processor->getMcp()->identity.setOriginAi(no.ptr, McpHost::editStamp(no.ptr));
                     processor->getMcp()->noteAiGuiValue(no.ptr); // slice 3: a GUI's creation value is the AI's
-                    processor->getMcp()->answerMarks.noteNew(cnv, no.ptr, mcpAnswerBoxText(no.ptr), mcpAnswerNowMs()); // fork night A: "new, Alphi's"
+                    processor->getMcp()->answerMarks.noteNew(cnv, no.ptr, mcpAnswerBoxText(no.ptr), mcp::answerNowMs()); // fork night A: "new, Alphi's"
                 }
 
                 // Auto-seed line~/vline~ init value (fork ignores creation args)

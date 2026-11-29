@@ -448,7 +448,8 @@ void CanvasMcpLayer::submitSelectionPill(bool queueForChat)
         // bridge-owned map — the server never guesses from its identity mirror.
         // The chip's lane: DEEP sends "queue" on the wire (the deep lane), QUICK "spawn" (the in-app lane).
         auto* laneBridge = canvas.pd->getMcp()->getMCPBridge();
-        armAfterAnswer(selected); // fork night A: his next line shows what he did, beside this selection
+        if (laneBridge != nullptr && laneBridge->isRunning())
+            armAfterAnswer(selected); // fork night A: his next line shows what he did, beside this selection (only when the prompt can go out)
         sendPillPrompt(prompt, queueForChat || (laneBridge != nullptr && laneBridge->isPillDeepLane()));
         mcpSelectionPill->setText(juce::String(), false);
     }
@@ -811,7 +812,7 @@ void CanvasMcpLayer::paintPillAnswer(NVGcontext* nvg)
     float const alpha = mcpPillAnswer.alpha(answerNowMs());
     if (alpha <= 0.0f || mcpSelectionPillFrame.isEmpty())
         return;
-    if (mcpAfter.shown) // fork night A: the bubble beside his head says it; one voice
+    if (afterAnswerLive()) // fork night A: the bubble beside his head says it; one voice
         return;
     // An open drawer or palette sits right under the pill: no chip on top of it.
     if (mcpSelectionPill && mcpSelectionPill->isVisible() && mcpPillDrawerMode != 0)

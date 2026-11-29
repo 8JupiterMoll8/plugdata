@@ -609,15 +609,15 @@ bool CanvasMcpLayer::handleNoteClick(Point<int> canvasPt)
                 showPillToolsMenu();
                 return true;
             }
-            {
+            if (mcpTalkLayout.hasLane) {
                 int const laneX = panel.getX() + static_cast<int>(mcpTalkLayout.laneX);
                 juce::Rectangle<int> const lane(laneX, panel.getCentreY() - 8, pillLaneChipW - 6, 16);
-                if (lane.expanded(3, 6).contains(canvasPt)) {
+                if (lane.expanded(3, 6).getIntersection(panel).contains(canvasPt)) {
                     togglePillLane();
                     return true;
                 }
             }
-            if (relX >= static_cast<int>(mcpTalkLayout.enterX)) {
+            if (mcpTalkLayout.hasEnter && relX >= static_cast<int>(mcpTalkLayout.enterX)) {
                 submitSelectionPill(false);
                 return true;
             }

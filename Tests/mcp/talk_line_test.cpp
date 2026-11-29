@@ -64,6 +64,33 @@ void marksRecordWhatTheEngineDid()
     CHECK(m.size() == 2); // A: the lop~ change, B: osc~
 }
 
+void changedBackAndReusedAddresses()
+{
+    AnswerMarks m;
+    m.noteChanged(&cA, &b1, &b1, "lop~ 2400", "lop~ 900", 1);
+    m.noteChanged(&cA, &b1, &b1, "lop~ 900", "lop~ 2400", 2); // back to where it was: no mark
+    CHECK(m.since(&cA, 0).empty());
+    m.noteNew(&cA, &b2, "osc~", 3);
+    m.noteChanged(&cA, &b3, &b2, "lop~ 1", "lop~ 2", 4); // the retype reused b2's address: one mark on b2
+    auto all = m.since(&cA, 0);
+    CHECK(all.size() == 1 && all[0].kind == AnswerMarkKind::Changed && all[0].after == "lop~ 2");
+}
+
+void liveViewAndNarrowLines()
+{
+    CHECK(afterAnswerLive(true, 0, 1000, true));
+    CHECK(!afterAnswerLive(true, 0, 1000, false));            // not drawn: nothing clickable
+    CHECK(!afterAnswerLive(false, 0, 1000, true));
+    CHECK(!afterAnswerLive(true, 0, kAnswerWaitMs + 1, true)); // too old
+    auto n = talkLineLayout(200.0f, 30.0f, 40.0f);
+    CHECK(n.hasEnter && !n.hasLane && n.textRight <= n.enterX);
+    auto t = talkLineLayout(100.0f, 30.0f, 40.0f);
+    CHECK(!t.hasEnter && !t.hasLane && t.textRight <= 100.0f && t.laneX >= 0.0f);
+    auto longChip = talkLineLayout(300.0f, 400.0f, 40.0f);
+    CHECK(longChip.chipW <= 135.0f);
+    CHECK(answerNowMs() > 0);
+}
+
 void marksAreBoundedAndCleaned()
 {
     AnswerMarks m;
@@ -113,6 +140,13 @@ void ticksOnlyFromTheServersWord()
     // a malformed word proves nothing
     rows = answerRows(marks, parseTalkWork("changed=x measured=loud"));
     CHECK(!rows[0].tick && !rows[1].tick && rows.size() == 2);
+    // the word proves only what came before it: a later change of the AI's is said without a tick
+    {
+        std::vector<AnswerMark> two { { &cA, &b1, AnswerMarkKind::Changed, "lop~ 2400", "lop~ 900", 100 },
+                                      { &cA, &b2, AnswerMarkKind::New, "", "osc~", 300 } };
+        auto r = answerRows(two, parseTalkWork("changed=1"), 200);
+        CHECK(r.size() == 2 && r[0].tick && !r[1].tick);
+    }
     // nothing at all: no rows (the bubble then shows his sentence)
     CHECK(answerRows({}, TalkWork {}).empty());
 }
@@ -150,7 +184,7 @@ void talkLineLayoutAndChip()
     auto n = talkLineLayout(460.0f, 0.0f, 40.0f);
     CHECK(n.chipW == 0.0f && n.textX == kTalkChipX);
     auto tiny = talkLineLayout(100.0f, 200.0f, 40.0f); // never a negative text column
-    CHECK(tiny.textRight >= tiny.textX + 40.0f);
+    CHECK(tiny.textRight >= tiny.textX && tiny.textRight <= 100.0f - kTalkRightPad); // never negative, never past the edge
 
     CHECK(selectionChipLabel(0, "x").empty());
     CHECK(selectionChipLabel(3, "x") == "3 boxes:");
@@ -185,6 +219,8 @@ int main()
 {
     marksRecordWhatTheEngineDid();
     marksAreBoundedAndCleaned();
+    changedBackAndReusedAddresses();
+    liveViewAndNarrowLines();
     ticksOnlyFromTheServersWord();
     rowsAreBounded();
     changeTextSaysSharedWordsOnce();

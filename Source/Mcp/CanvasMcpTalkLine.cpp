@@ -36,11 +36,6 @@ constexpr char const* kBold = "Inter-Bold";
 constexpr char const* kSemi = "Inter-SemiBold";
 constexpr float kBubbleTextPx = 11.5f;
 
-std::int64_t talkNowMs()
-{
-    return juce::Time::currentTimeMillis();
-}
-
 float textWidthOf(char const* face, float size, juce::String const& s)
 {
     mcpnvg::TextState ts;
@@ -210,14 +205,18 @@ void CanvasMcpLayer::onTalkChat(juce::String const& role, juce::String const& te
     mcpAlphiLastLine = line;
     if (mcpSelectionPill && mcpSelectionPill->isVisible())
         repaintCanvasView(); // the talk line shows it while the field is empty
-    if (!mcpAfter.waiting || talkNowMs() - mcpAfter.sentMs > mcp::kAnswerWaitMs)
+    auto const now = mcp::answerNowMs();
+    if (!mcpAfter.waiting || now - mcpAfter.sentMs > mcp::kAnswerWaitMs)
         return;
     mcpAfter.shown = true;
     mcpAfter.sentence = line;
-    // The server's word (services/talk-mark.ts) of THIS line; a later line without one keeps the proof the earlier one brought.
+    // The server's word (services/talk-mark.ts) of THIS line. A later line without one keeps the earlier proof, but that proof
+    // covers only the marks made before it arrived (provenMs): a later change of his is said without a tick.
     auto const work = mcp::parseTalkWork(mark.toStdString());
-    if (work.kind != mcp::TalkWorkKind::None || work.hasDb)
+    if (work.kind != mcp::TalkWorkKind::None || work.hasDb) {
         mcpAfter.work = work;
+        mcpAfter.provenMs = now;
+    }
     refreshAfterAnswer();
     repaintCanvasView();
 }
@@ -228,14 +227,14 @@ void CanvasMcpLayer::armAfterAnswer(SmallArray<Object*> const& selected)
         canvas.repaint(mcpAfter.drawn.expanded(8));
     mcpAfter = {};
     mcpAfter.waiting = true;
-    mcpAfter.sentMs = talkNowMs();
+    mcpAfter.sentMs = mcp::answerNowMs();
     if (canvas.pd) {
         auto patchPtr = canvas.patch.getPointer();
         if (t_canvas* cnv = patchPtr ? patchPtr.get() : nullptr)
             canvas.pd->getMcp()->answerMarks.startAnswer(cnv); // what he did before this prompt is not this answer's
     }
     for (auto* o : selected)
-        if (o && o->getPointer()) mcpAfter.anchors.push_back(o->getPointer());
+        if (o) mcpAfter.anchors.emplace_back(o);
 }
 
 void CanvasMcpLayer::closeAfterAnswer()
@@ -247,7 +246,12 @@ void CanvasMcpLayer::closeAfterAnswer()
     repaintCanvasView();
 }
 
-Object* CanvasMcpLayer::liveObjectOf(t_gobj* box) const
+bool CanvasMcpLayer::afterAnswerLive() const
+{
+    return mcp::afterAnswerLive(mcpAfter.shown, mcpAfter.sentMs, mcp::answerNowMs(), !mcpAfter.drawn.isEmpty());
+}
+
+Object* CanvasMcpLayer::liveObjectOf(void const* box) const
 {
     if (!box)
         return nullptr;
@@ -257,32 +261,45 @@ Object* CanvasMcpLayer::liveObjectOf(t_gobj* box) const
     return nullptr;
 }
 
-// The engine's marks since the prompt, kept only for boxes that are still on this canvas and still read as the AI left them (a
-// box the artist edited since, or a pointer that now names another box, is left out). Message thread, outside paint.
+// The engine's marks of this answer, kept only for boxes that are still on this canvas and still read as the AI left them (a box the
+// artist edited since is left out); their Objects resolved once, and the bubble's rows fitted once. Message thread, outside paint.
 void CanvasMcpLayer::refreshAfterAnswer()
 {
     mcpAfter.marks.clear();
+    mcpAfter.markObjs.clear();
     if (canvas.pd) {
         auto patchPtr = canvas.patch.getPointer();
         t_canvas* cnv = patchPtr ? patchPtr.get() : nullptr;
         if (cnv) {
             for (auto const& m : canvas.pd->getMcp()->answerMarks.since(cnv, mcpAfter.sentMs)) {
-                auto* o = liveObjectOf(const_cast<t_gobj*>(static_cast<t_gobj const*>(m.box)));
+                auto* o = liveObjectOf(m.box);
                 if (!o || !o->gui)
                     continue;
-                auto const now = mcp::talkline_detail::oneLine(o->gui->getText().toString().toStdString());
-                if (now != m.after)
+                if (mcp::talkline_detail::oneLine(o->gui->getText().toString().toStdString()) != m.after)
                     continue;
                 mcpAfter.marks.push_back(m);
+                mcpAfter.markObjs.emplace_back(o);
             }
         }
     }
-    mcpAfter.rows = mcp::answerRows(mcpAfter.marks, mcpAfter.work);
+    mcpAfter.rows = mcp::answerRows(mcpAfter.marks, mcpAfter.work, mcpAfter.provenMs > 0 ? mcpAfter.provenMs : INT64_MIN);
+    if (mcpAfter.rows.empty() && mcpAfter.sentence.isNotEmpty())
+        mcpAfter.rows.push_back({ mcpAfter.sentence.toStdString(), false });
+    mcpAfter.rowText.clear();
+    float widest = 0.0f;
+    bool anyTick = false;
+    for (auto const& r : mcpAfter.rows) {
+        auto const s = fitTo(kBold, kBubbleTextPx, juce::String::fromUTF8(r.text.c_str()), 300.0f);
+        widest = std::max(widest, textWidthOf(kBold, kBubbleTextPx, s));
+        anyTick = anyTick || r.tick;
+        mcpAfter.rowText.push_back(s);
+    }
+    mcpAfter.bubbleW = widest + 24.0f + (anyTick ? 26.0f : 0.0f);
 }
 
 bool CanvasMcpLayer::isPointOverAfterAnswer(juce::Point<int> canvasPt) const
 {
-    if (!mcpAfter.shown)
+    if (!afterAnswerLive() || (mcpSelectionPill && mcpSelectionPill->isVisible()))
         return false;
     auto const p = canvasPt.toFloat();
     return mcpAfter.geo.tab.contains(p.x, p.y) || mcpAfter.geo.head.contains(p.x, p.y) || mcpAfter.geo.bubble.contains(p.x, p.y);
@@ -290,45 +307,85 @@ bool CanvasMcpLayer::isPointOverAfterAnswer(juce::Point<int> canvasPt) const
 
 bool CanvasMcpLayer::handleAfterAnswerClick(juce::Point<int> canvasPt)
 {
-    if (!mcpAfter.shown || (mcpSelectionPill && mcpSelectionPill->isVisible()))
+    if (!isPointOverAfterAnswer(canvasPt))
         return false;
     auto const p = canvasPt.toFloat();
     auto const key = mcp::answerKeyAt(mcpAfter.geo.tab, p.x, p.y);
     if (key == mcp::AnswerKey::None)
-        return isPointOverAfterAnswer(canvasPt); // the head and the bubble swallow the click (no box under them)
+        return true; // the head and the bubble swallow the click (no box under them)
 
-    // the selection of the prompt again: "this" stays what she asked about
-    auto const anchors = mcpAfter.anchors;
-    auto reselect = [this, &anchors] {
-        canvas.deselectAll();
-        for (auto* g : anchors)
-            if (auto* o = liveObjectOf(g)) canvas.setSelected(o, true);
+    // What she asked about, as it is NOW: the prompt's boxes that still exist plus the boxes he changed (a retype recreates a box; the
+    // mark follows it). Nothing left = nothing is sent and her selection stays as it is.
+    SmallArray<Object*> subject;
+    auto addOnce = [&subject](Object* o) {
+        if (o && !subject.contains(o)) subject.add(o);
     };
+    for (auto const& a : mcpAfter.anchors)
+        addOnce(a.getComponent());
+    for (auto const& m : mcpAfter.markObjs)
+        addOnce(m.getComponent());
+
     switch (key) {
     case mcp::AnswerKey::Keep:
         closeAfterAnswer(); // kept: his marks go, the boxes stay as they are
         return true;
     case mcp::AnswerKey::No:
     case mcp::AnswerKey::Another: {
-        reselect();
-        auto const sel = canvas.getSelectionOfType<Object>();
+        if (subject.empty() || !canvas.pd)
+            return true; // nothing to point at: no prompt about "here"
+        auto* bridge = canvas.pd->getMcp()->getMCPBridge();
+        if (!bridge || !bridge->isRunning())
+            return true;
+        juce::StringArray ids;
+        auto patchPtr = canvas.patch.getPointer();
+        t_canvas* cnv = patchPtr ? patchPtr.get() : nullptr;
+        for (auto* o : subject) {
+            if (auto* ptr = o->getPointer()) {
+                auto tid = canvas.pd->getMcp()->getStableId(ptr);
+                if (tid.isEmpty() && cnv) tid = canvas.pd->getMcp()->getOrAdoptStableId(cnv, ptr);
+                if (tid.isNotEmpty()) ids.add(tid);
+            }
+        }
+        if (ids.isEmpty())
+            return true;
         closeAfterAnswer();
-        armAfterAnswer(sel);
-        auto* laneBridge = canvas.pd ? canvas.pd->getMcp()->getMCPBridge() : nullptr;
-        sendPillPrompt(mcp::answerKeyPrompt(key), laneBridge != nullptr && laneBridge->isPillDeepLane());
+        armAfterAnswer(subject);
+        bridge->sendSelectionPrompt(mcp::answerKeyPrompt(key), ids, bridge->isPillDeepLane()); // no selection change on her canvas
         return true;
     }
-    case mcp::AnswerKey::Words:
+    case mcp::AnswerKey::Words: {
+        if (subject.empty())
+            return true;
+        // the pill is an edit-mode thing: a locked (or presentation) canvas opens for it and goes back when she sends or leaves,
+        // the way a widget's chip does (restoreRunMode)
+        bool const wasLocked = getValue<bool>(canvas.locked);
+        bool const wasPresentation = getValue<bool>(canvas.presentationMode);
+        if (wasPresentation) {
+            canvas.presentationMode = false;
+            canvas.presentationMode.getValueSource().sendChangeMessage(true);
+        }
+        if (wasLocked) {
+            canvas.locked = false;
+            canvas.locked.getValueSource().sendChangeMessage(true);
+        }
         closeAfterAnswer();
-        reselect();
+        canvas.deselectAll();
+        for (auto* o : subject)
+            canvas.setSelected(o, true);
         mcpSelectionPillHideUntil = 0;
         mcpPillRequested = true;
         updateSelectionPill();
-        if (mcpSelectionPill && mcpSelectionPill->isVisible())
+        if (mcpSelectionPill && mcpSelectionPill->isVisible()) {
+            mcpWidgetFocus = { wasLocked || wasPresentation, wasLocked, wasPresentation, nullptr, {} };
             mcpSelectionPill->grabKeyboardFocus();
+        } else {
+            mcpWidgetFocus = { true, wasLocked, wasPresentation, nullptr, {} };
+            restoreRunMode();
+        }
         return true;
+    }
     default:
-        return false;
+        return true;
     }
 }
 
@@ -363,8 +420,8 @@ void CanvasMcpLayer::paintTalkLine(NVGcontext* nvg, juce::Rectangle<int> panel, 
     // the yellow ring = the line listens to her keys (v59 state 3); paper at rest, white while she types (v61)
     if (typing) {
         nanovg::nvgBeginPath(nvg);
-        nanovg::nvgRoundedRect(nvg, x0 - 2.5f, y0 - 2.5f, w + 5.0f, h + 5.0f, r + 2.5f);
-        mcpai::strokeOutline(nvg, mcp::aiYellow, 3.0f);
+        nanovg::nvgRoundedRect(nvg, x0 - 1.0f, y0 - 1.0f, w + 2.0f, h + 2.0f, r + 1.0f); // outer edge 2 px out: inside the animator's 3 px room
+        mcpai::strokeOutline(nvg, mcp::aiYellow, 2.5f);
     }
     roundRect(nvg, x0 + 0.5f, y0 + 0.5f, w - 1.0f, h - 1.0f, r, typing ? kWhite : kField, mcp::aiInk, 1.5f);
 
@@ -403,8 +460,15 @@ void CanvasMcpLayer::paintTalkLine(NVGcontext* nvg, juce::Rectangle<int> panel, 
             nanovg::nvgFill(nvg);
             x += 11.0f;
             text(nvg, kBold, mcp::kTalkTextPx, x, midY + 0.5f, "Alphi:", mcpai::colour(mcp::aiBlue, alpha));
-            x += textWidthOf(kBold, mcp::kTalkTextPx, "Alphi:") + 6.0f;
-            auto const shown = fitTo(kSemi, mcp::kTalkTextPx, mcpAlphiLastLine, std::max(0.0f, x0 + L.textRight - x));
+            static float const alphiW = textWidthOf(kBold, mcp::kTalkTextPx, "Alphi:");
+            x += alphiW + 6.0f;
+            float const sentenceRoom = std::max(0.0f, x0 + L.textRight - x);
+            if (sentenceRoom != mcpTalkFitRoom || mcpTalkFitSrc != mcpAlphiLastLine) { // fitted once per sentence and room, not per frame
+                mcpTalkFitOut = fitTo(kSemi, mcp::kTalkTextPx, mcpAlphiLastLine, sentenceRoom);
+                mcpTalkFitSrc = mcpAlphiLastLine;
+                mcpTalkFitRoom = sentenceRoom;
+            }
+            auto const& shown = mcpTalkFitOut;
             text(nvg, kSemi, mcp::kTalkTextPx, x, midY + 0.5f, shown, mcpai::colour(mcp::aiInk, alpha));
         } else if (room > 40.0f) {
             text(nvg, kSemi, mcp::kTalkTextPx, x, midY + 0.5f, fitTo(kSemi, mcp::kTalkTextPx, "click, say what to do", room),
@@ -412,8 +476,8 @@ void CanvasMcpLayer::paintTalkLine(NVGcontext* nvg, juce::Rectangle<int> panel, 
         }
     }
 
-    // quick / deep: one click flips the lane (inverted while deep)
-    {
+    // quick / deep: one click flips the lane (inverted while deep); a narrow dock has none
+    if (L.hasLane) {
         float const lw = static_cast<float>(pillLaneChipW - 6);
         float const lh = 16.0f;
         float const lx = x0 + L.laneX;
@@ -430,8 +494,8 @@ void CanvasMcpLayer::paintTalkLine(NVGcontext* nvg, juce::Rectangle<int> panel, 
             NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
     }
 
-    // the Enter keycap: white, ink edge, a 2 px block under it
-    {
+    // the Enter keycap: white, ink edge, a 2 px block under it; a very narrow dock has none (Enter on the keyboard still sends)
+    if (L.hasEnter) {
         float const kw = mcp::kTalkEnterW;
         float const kh = std::min(20.0f, h - 8.0f);
         float const kx = x0 + L.enterX;
@@ -460,31 +524,39 @@ void CanvasMcpLayer::paintTalkLine(NVGcontext* nvg, juce::Rectangle<int> panel, 
 
 void CanvasMcpLayer::paintAfterAnswer(NVGcontext* nvg)
 {
+    // Whenever it draws nothing, nothing of it stays clickable (afterAnswerLive reads `drawn`).
+    auto bail = [this] {
+        mcpAfter.geo = {};
+        mcpAfter.drawn = {};
+    };
     if (!mcpAfter.shown || (mcpSelectionPill && mcpSelectionPill->isVisible()))
-        return;
-    if (talkNowMs() - mcpAfter.sentMs > mcp::kAnswerWaitMs) // an old view that nobody answered: gone (no timer: the next paint)
-        return;
+        return bail();
+    if (mcp::answerNowMs() - mcpAfter.sentMs > mcp::kAnswerWaitMs) // an old view that nobody answered: gone (no timer: the next paint)
+        return bail();
+    if (mcpAfter.rows.empty() || mcpAfter.rowText.size() != mcpAfter.rows.size())
+        return bail();
 
-    // the anchor: the selection she asked about, else the boxes he marked
+    // the anchor: the selection she asked about plus the boxes he marked (resolved once, in refreshAfterAnswer: no scan here)
     juce::Rectangle<int> anchor;
     auto addBox = [&anchor](Object const* o) {
         if (!o) return;
         auto const b = o->getBounds().reduced(Object::margin);
         anchor = anchor.isEmpty() ? b : anchor.getUnion(b);
     };
-    for (auto* g : mcpAfter.anchors)
-        addBox(liveObjectOf(g));
-    for (auto const& m : mcpAfter.marks)
-        addBox(liveObjectOf(const_cast<t_gobj*>(static_cast<t_gobj const*>(m.box))));
+    for (auto const& a : mcpAfter.anchors)
+        addBox(a.getComponent());
+    for (auto const& m : mcpAfter.markObjs)
+        addBox(m.getComponent());
     if (anchor.isEmpty())
-        return;
+        return bail();
 
     NVGScopedState scoped(nvg);
     juce::Rectangle<int> drawn;
 
     // the marks on the boxes: the old text struck through ("2400 was"), his new boxes dashed "new, Alphi's"
-    for (auto const& m : mcpAfter.marks) {
-        auto* o = liveObjectOf(const_cast<t_gobj*>(static_cast<t_gobj const*>(m.box)));
+    for (std::size_t i = 0; i < mcpAfter.marks.size() && i < mcpAfter.markObjs.size(); ++i) {
+        auto const& m = mcpAfter.marks[i];
+        auto* o = mcpAfter.markObjs[i].getComponent();
         if (!o)
             continue;
         auto const b = o->getBounds().reduced(Object::margin).toFloat();
@@ -496,13 +568,14 @@ void CanvasMcpLayer::paintAfterAnswer(NVGcontext* nvg)
             nanovg::nvgLineStyle(nvg, NVG_LINE_DASHED);
             mcpai::strokeOutline(nvg, mcp::aiBlue, 1.5f);
             nanovg::nvgLineStyle(nvg, NVG_LINE_SOLID);
-            juce::String const label("new, Alphi's");
+            static juce::String const label("new, Alphi's");
+            static float const labelW = textWidthOf(kBold, 10.5f, label);
             text(nvg, kBold, 10.5f, b.getRight() + 10.0f, midY, label, mcpai::colour(mcp::aiBlue));
-            drawn = drawn.getUnion(juce::Rectangle<float>(b.getX() - 4.0f, b.getY() - 4.0f, b.getWidth() + 20.0f + textWidthOf(kBold, 10.5f, label), b.getHeight() + 8.0f).getSmallestIntegerContainer());
+            drawn = drawn.getUnion(juce::Rectangle<float>(b.getX() - 4.0f, b.getY() - 4.0f, b.getWidth() + 20.0f + labelW, b.getHeight() + 8.0f).getSmallestIntegerContainer());
         } else {
             auto const old = juce::String::fromUTF8(mcp::beforeTail(m.before, m.after).c_str());
             float const x = b.getRight() + 12.0f;
-            float const ow = textWidthOf(kSemi, 11.0f, old);
+            float const ow = textWidthOf(kSemi, 11.0f, old); // cached by the shim (one key per text)
             text(nvg, kSemi, 11.0f, x, midY, old, mcpai::colour(mcp::aiRed));
             nanovg::nvgBeginPath(nvg);
             nanovg::nvgMoveTo(nvg, x - 1.0f, midY + 0.5f);
@@ -513,24 +586,10 @@ void CanvasMcpLayer::paintAfterAnswer(NVGcontext* nvg)
         }
     }
 
-    // the bubble's lines: the engine's rows (ticked only by the server's word), else his sentence
-    std::vector<mcp::BubbleRow> rows = mcpAfter.rows;
-    if (rows.empty() && mcpAfter.sentence.isNotEmpty())
-        rows.push_back({ mcpAfter.sentence.toStdString(), false });
-    if (rows.empty())
-        return;
-    std::vector<juce::String> shown;
-    float widest = 0.0f;
-    for (auto const& r : rows) {
-        auto const s = fitTo(kBold, kBubbleTextPx, juce::String::fromUTF8(r.text.c_str()), 300.0f);
-        widest = std::max(widest, textWidthOf(kBold, kBubbleTextPx, s));
-        shown.push_back(s);
-    }
-    bool const anyTick = std::any_of(rows.begin(), rows.end(), [](mcp::BubbleRow const& r) { return r.tick; });
-    float const bubbleW = widest + 24.0f + (anyTick ? 26.0f : 0.0f);
+    auto const& rows = mcpAfter.rows;
     auto const geo = mcp::afterAnswerGeometry({ static_cast<float>(anchor.getX()), static_cast<float>(anchor.getY()),
                                                   static_cast<float>(anchor.getWidth()), static_cast<float>(anchor.getHeight()) },
-        bubbleW, rows.size());
+        mcpAfter.bubbleW, rows.size());
     mcpAfter.geo = geo;
 
     // bubble: BLUE, r10, the tail pointing down at his antenna
@@ -546,7 +605,7 @@ void CanvasMcpLayer::paintAfterAnswer(NVGcontext* nvg)
     nanovg::nvgFill(nvg);
     for (std::size_t i = 0; i < rows.size(); ++i) {
         float const ry = bb.y + mcp::kBubblePadY + (static_cast<float>(i) + 0.5f) * mcp::kBubbleRowH;
-        text(nvg, kBold, kBubbleTextPx, bb.x + 12.0f, ry + 0.5f, shown[i], mcpai::colour(kField));
+        text(nvg, kBold, kBubbleTextPx, bb.x + 12.0f, ry + 0.5f, mcpAfter.rowText[i], mcpai::colour(kField));
         if (rows[i].tick)
             drawTick(nvg, bb.x + bb.w - 16.0f, ry);
     }

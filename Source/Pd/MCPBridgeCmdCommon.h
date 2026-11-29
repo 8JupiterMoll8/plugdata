@@ -375,12 +375,6 @@ inline std::string mcpAnswerBoxText(t_gobj* g)
     return out;
 }
 
-// The clock of the after-answer marks: the same wall clock the canvas reads (juce::Time::currentTimeMillis).
-inline std::int64_t mcpAnswerNowMs()
-{
-    return juce::Time::currentTimeMillis();
-}
-
 // The layout verbs measure through this name; one definition for all of them.
 inline void getTrueObjectBounds(t_canvas* c, t_gobj* y, McpGuiHost::LiveBounds const* guiCanvas, int* x, int* yy, int* w, int* h)
 {

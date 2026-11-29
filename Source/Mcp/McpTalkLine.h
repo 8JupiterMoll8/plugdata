@@ -22,8 +22,10 @@
 //    click on the tab is.
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <climits>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -34,6 +36,12 @@
 namespace mcp {
 
 // -------------------------------------------------------------------------------------------------------- the engine's record
+
+// The one clock of the marks, the prompt and the proof: steady (a wall-clock step never drops or misattributes a mark).
+inline std::int64_t answerNowMs()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 enum class AnswerMarkKind { Changed, New };
 
@@ -102,11 +110,13 @@ public:
     {
         if (!canvas || !oldBox || !newBox) return;
         std::lock_guard<std::mutex> lock(m_);
-        for (auto& e : marks_) {
-            if (e.box == oldBox && e.canvas == canvas) {
-                e.box = newBox;
-                e.after = talkline_detail::oneLine(after);
-                e.ms = ms;
+        if (newBox != oldBox) dropBox(newBox); // a reused address never wears two marks
+        for (auto it = marks_.begin(); it != marks_.end(); ++it) {
+            if (it->box == oldBox && it->canvas == canvas) {
+                it->box = newBox;
+                it->after = talkline_detail::oneLine(after);
+                it->ms = ms;
+                if (it->kind == AnswerMarkKind::Changed && it->before == it->after) marks_.erase(it); // changed back: nothing to say
                 return;
             }
         }
@@ -210,7 +220,9 @@ inline std::string beforeTail(std::string const& before, std::string const& afte
     return tail.empty() ? before : tail;
 }
 
-inline std::vector<BubbleRow> answerRows(std::vector<AnswerMark> const& marks, TalkWork const& work)
+// `provenMs`: when the server's word arrived; a change row is ticked only for a mark made at or before it (a later change of the
+// AI's was not part of what that word proved). Default: every mark (the word came after all of them).
+inline std::vector<BubbleRow> answerRows(std::vector<AnswerMark> const& marks, TalkWork const& work, std::int64_t provenMs = INT64_MAX)
 {
     std::vector<BubbleRow> rows;
     bool const proved = work.kind == TalkWorkKind::Changed;
@@ -218,7 +230,7 @@ inline std::vector<BubbleRow> answerRows(std::vector<AnswerMark> const& marks, T
     std::size_t shown = 0;
     for (auto const& m : marks) {
         if (shown + 1 >= room && marks.size() > room) break; // keep one row for "+ n more"
-        rows.push_back({ m.kind == AnswerMarkKind::New ? "new: " + m.after : changeText(m.before, m.after), proved });
+        rows.push_back({ m.kind == AnswerMarkKind::New ? "new: " + m.after : changeText(m.before, m.after), proved && m.ms <= provenMs });
         ++shown;
     }
     if (shown < marks.size())
@@ -256,18 +268,27 @@ struct TalkLineLayout {
     float textRight = 0;        // ... and end here (before the lane chip)
     float laneX = 0;            // the quick / deep chip
     float enterX = 0;           // the Enter keycap
+    bool hasLane = true, hasEnter = true; // a narrow dock drops them
 };
 
 // `w`: the pill's width; `chipTextW`: the subject label's measured width (0 = no chip); `laneW`: the quick / deep chip's width.
+constexpr float kTalkLaneMinW = 260.0f;  // narrower: no quick / deep chip
+constexpr float kTalkEnterMinW = 160.0f; // narrower: no Enter keycap (Enter on the keyboard still sends)
+
 inline TalkLineLayout talkLineLayout(float w, float chipTextW, float laneW)
 {
     TalkLineLayout l;
+    l.hasEnter = w >= kTalkEnterMinW;
+    l.hasLane = w >= kTalkLaneMinW;
     l.chipX = kTalkChipX;
     l.chipW = chipTextW > 0.0f ? chipTextW + 2.0f * kTalkChipPadX : 0.0f;
+    float const maxChip = std::max(0.0f, w * 0.45f);
+    if (l.chipW > maxChip) l.chipW = maxChip; // a long subject never eats the line
     l.textX = l.chipW > 0.0f ? l.chipX + l.chipW + kTalkGap : kTalkChipX;
-    l.enterX = w - kTalkRightPad - kTalkEnterW;
-    l.laneX = l.enterX - kTalkGap - laneW;
-    l.textRight = std::max(l.textX + 40.0f, l.laneX - kTalkGap);
+    l.enterX = l.hasEnter ? w - kTalkRightPad - kTalkEnterW : w;
+    l.laneX = l.hasLane ? l.enterX - kTalkGap - laneW : l.enterX;
+    float const right = l.hasLane || l.hasEnter ? l.laneX - kTalkGap : w - kTalkRightPad;
+    l.textRight = std::max(l.textX, std::min(w - kTalkRightPad, std::max(l.textX + 24.0f, right))); // never past the pill's edge
     return l;
 }
 
@@ -336,7 +357,15 @@ inline char const* answerKeyPrompt(AnswerKey k)
     }
 }
 
+// The after-answer view is live (drawn, clickable, and the reason the old answer line stays quiet) only while it is shown, not too old,
+// and its last paint really drew it. Anything else: nothing is clickable where it was.
+constexpr std::int64_t kAnswerWaitMsDecl = 10 * 60 * 1000;
+inline bool afterAnswerLive(bool shown, std::int64_t sentMs, std::int64_t nowMs, bool drawnSomething)
+{
+    return shown && drawnSomething && nowMs - sentMs <= kAnswerWaitMsDecl;
+}
+
 // How long Alphi waits for an answer to a prompt sent from the pill, and how long the after-answer view stays without a key.
-constexpr std::int64_t kAnswerWaitMs = 10 * 60 * 1000;
+constexpr std::int64_t kAnswerWaitMs = kAnswerWaitMsDecl;
 
 } // namespace mcp

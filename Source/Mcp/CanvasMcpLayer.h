@@ -332,11 +332,15 @@ public:
         bool waiting = false;              // a pill prompt was sent; the next ai line shows the view
         bool shown = false;
         std::int64_t sentMs = 0;
-        std::vector<struct _gobj*> anchors; // the selection of the prompt (compared only)
+        std::vector<juce::Component::SafePointer<Object>> anchors; // the selection of the prompt (a recreated box reads as lost, never as another)
         juce::String sentence;
         mcp::TalkWork work;
+        std::int64_t provenMs = 0;          // when the server's word arrived (a later mark is not ticked)
         std::vector<mcp::AnswerMark> marks; // checked against the live boxes when the line came
+        std::vector<juce::Component::SafePointer<Object>> markObjs; // their boxes, resolved once (paint never scans)
         std::vector<mcp::BubbleRow> rows;
+        std::vector<juce::String> rowText;  // the rows as drawn (fitted once, not per frame)
+        float bubbleW = 0.0f;
         mcp::AfterAnswerGeo geo;            // as last drawn (canvas px): the tab's clicks
         juce::Rectangle<int> drawn;         // everything it drew last (repaint + hit area)
     } mcpAfter;
@@ -347,7 +351,10 @@ public:
     void paintAfterAnswer(NVGcontext* nvg);
     bool handleAfterAnswerClick(juce::Point<int> canvasPt);
     bool isPointOverAfterAnswer(juce::Point<int> canvasPt) const;
-    Object* liveObjectOf(struct _gobj* box) const;
+    bool afterAnswerLive() const;
+    Object* liveObjectOf(void const* box) const;
+    juce::String mcpTalkFitSrc, mcpTalkFitOut; // his sentence fitted to the line's room, cached (paint never searches)
+    float mcpTalkFitRoom = -1.0f;
     // The dock (McpPillDock.h; the hook `ai-ask focus <widget> <rev> <ptr> <x> <y> <w> <h> [subject <words>]`, widget-local unzoomed px):
     // when the chip of a widget asked for it and the one selected box is that widget, the pill lies exactly over the widget's talk line.
     // ONE line (no wrapping, no growth: the 2026-11-26 experiment's multi-line relayout is not taken), laid out when the pill opens and

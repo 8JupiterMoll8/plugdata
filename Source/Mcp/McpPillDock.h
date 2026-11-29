@@ -20,7 +20,8 @@
 //             cleaned to printable ASCII and cut at kPillSubjectChars. It is shown, never sent: no free text from a patch reaches
 //             the AI's prompt (review M4); the chip is the artist's own subject label on her own screen.
 //
-// The pill GROWS DOWNWARD when the chips and the text do not fit the strip: the text column wraps and the pill gets one line of height
+// Fork night A: the canvas uses ONE line (CanvasMcpTalkLine.cpp); pillDockLayout below (the growing layout of the 2026-11-26 experiment) is
+// kept tested but unused. Its old note: the pill GROWS DOWNWARD when the chips and the text do not fit the strip: the text column wraps and the pill gets one line of height
 // per wrapped line, anchored at the strip's top-left (it never covers the roll above the strip), and shrinks back as the text goes
 // (pillDockLayout).
 //

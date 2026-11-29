@@ -751,60 +751,7 @@ void CanvasMcpLayer::paintOverObjects(NVGcontext* nvg)
                     nanovg::nvgStrokeWidth(nvg, 1.4f);
                     nanovg::nvgStroke(nvg);
                 }
-            } else if (false) { // fork night A: the talk line (paintTalkLine) draws the object pill's parts
-            // Left: the half circle, "asking / your turn" (the same mark as an AI question on the canvas)
-            mcpai::drawGlyph(nvg, mcp::AiTag::Ask, 15.0f, h * 0.5f);
-
-            // Right ~26px: the send arrow (Enter), a 1 px ink outline, no fill
-            {
-                float const subW = 20.0f;
-                float const subH = 18.0f;
-                float const subX = w - 25.0f;
-                float const subY = (h - subH) * 0.5f;
-                // Drawn as a shape, not the glyph: text with a character the UI font lacks is shaped on every
-                // frame, and each shaping clones the Noto Emoji face for the preferred-fallback check (GUI CPU hunt).
-                float const cx = subX + subW * 0.5f;
-                float const cy = subY + subH * 0.5f;
-                nanovg::nvgSave(nvg);
-                nanovg::nvgStrokeColor(nvg, mcpai::colour(mcp::aiInk));
-                nanovg::nvgStrokeWidth(nvg, mcp::aiLineWidth);
-                nanovg::nvgLineCap(nvg, NVG_ROUND);
-                nanovg::nvgLineJoin(nvg, NVG_ROUND);
-                nanovg::nvgBeginPath(nvg);
-                nanovg::nvgMoveTo(nvg, cx + 5.0f, cy - 5.0f); // down from the top right
-                nanovg::nvgLineTo(nvg, cx + 5.0f, cy + 1.5f);
-                nanovg::nvgLineTo(nvg, cx - 5.0f, cy + 1.5f); // then left
-                nanovg::nvgMoveTo(nvg, cx - 2.0f, cy - 1.5f); // arrow head
-                nanovg::nvgLineTo(nvg, cx - 5.0f, cy + 1.5f);
-                nanovg::nvgLineTo(nvg, cx - 2.0f, cy + 4.5f);
-                nanovg::nvgStroke(nvg);
-                nanovg::nvgRestore(nvg);
-            }
-                // quick / deep chip, before the send arrow: one click flips the lane the next sends take. A 1 px outlined
-                // lower-case button, inverted (ink fill, cream text) while the deep lane is on.
-                {
-                    bool deepLane = false;
-                    if (canvas.pd) {
-                        if (auto* laneBridge = canvas.pd->getMcp()->getMCPBridge())
-                            deepLane = laneBridge->isPillDeepLane();
-                    }
-                    auto const chip = pillLaneChipRect(panel).translated(-panel.getX(), -panel.getY()).toFloat();
-                    nanovg::nvgBeginPath(nvg);
-                    nanovg::nvgRoundedRect(nvg, chip.getX() + 0.5f, chip.getY() + 0.5f, chip.getWidth() - 1.0f, chip.getHeight() - 1.0f, mcp::aiRadius);
-                    if (deepLane) {
-                        nanovg::nvgFillColor(nvg, mcpai::colour(mcp::aiInk));
-                        nanovg::nvgFill(nvg);
-                    } else {
-                        mcpai::strokeOutline(nvg, mcp::aiInk);
-                    }
-                    NVGScopedState scopedChip(nvg);
-                    mcpnvg::nvgFontFace(nvg, "Inter");
-                    mcpnvg::nvgFontSize(nvg, 10.0f);
-                    mcpnvg::nvgTextAlign(nvg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
-                    nanovg::nvgFillColor(nvg, mcpai::colour(deepLane ? mcp::aiCream : mcp::aiInk));
-                    mcpnvg::nvgText(nvg, chip.getCentreX(), chip.getCentreY() + 0.5f, deepLane ? "deep" : "quick", nullptr);
-                }
-            } // else: object-pill controls
+            } // the object pill: the talk line, drawn by paintTalkLine (fork night A)
         }
 
         // The pill body is cream paper with ink text (the dark strip is dead code), see the panel above.

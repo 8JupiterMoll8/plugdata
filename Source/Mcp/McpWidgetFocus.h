@@ -17,7 +17,7 @@
 //                         the existing /pd/widget_ask path, the note `complete <widget> (rev n)`)
 //   Escape                close, nothing sent
 // A chip may add `<x> <y> <w> <h> [subject <text...>]` to its focus word (McpPillDock.h): the pill then opens DOCKED in the widget's own strip,
-// with the subject as its first chip, and grows downward when the words wrap. Without them the pill floats under the selection as before.
+// with the subject as its first chip. Without them the pill floats under the selection as before.
 // A widget that hears no `focused` within a moment (an older fork, a canvas that cannot show the pill) asks at once, as before.
 
 #pragma once
