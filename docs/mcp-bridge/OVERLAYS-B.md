@@ -32,16 +32,20 @@ it shows it whole. Her notes never grey. One one-shot timer repaints the canvas 
 nothing loops.
 
 Calm (the overlay panel's switch, settings key `overlays.ai_calm`): every AI tag but the newest is grey; the regions, ghosts and
-the AI state marks are drawn at 40 %. Her notes are not calmed.
+the AI state marks are drawn at 40 % (a "wrong" mark stays whole). Her notes are not calmed. The AI cannot read or set calm
+through `/pd/get_overlays` / `set_overlays` yet.
+
+The note editor and the close cross find a note by its `uid` (review H1): a merge reorders the list, so an index alone could
+have written her keystrokes onto an AI tag.
 
 ## 3. A measurement writes its own tag (capability `measure_tag`)
 
 `/meter/read <corrId> <gen> tag <canvas> <tempId>` (the tail may also follow `<corrId>` directly). After the window closes the
 bridge merges a tag on that box under the key `tool:<tempId>` (the same key as the server's auto tags, so the newest word on a
 box wins, and her notes stay). The words come from this window's numbers only (`McpTagBook.h measuredTag`): the master out's
-peak, `fired: out -12 dB` (kind `fact`), `fired: out -70 dB, under -60`, `fired: out silent` (at or under -100 dB), or
-`fired: not measured` (kind `guess`) when no audio block ran. Reply arg 22: `1` = the tag was posted (the box is resolved on the
-message thread: an unknown box adds nothing), `0` = the canvas is unknown; absent when no tag was asked.
+peak (all that played in the window, said as such), `fired: master -12 dB` (kind `fact`), `fired: master -70 dB, under -60`,
+`fired: master silent` (at or under -100 dB), or `fired: not measured` (kind `guess`) when no audio block ran. Reply arg 22:
+`1` = posted for a box that is there now, `0` = the canvas or the box is unknown or the tail is short; absent when no tag was asked.
 
 The server does not call it yet: `monitor_signal_flow(action:'measure', target)` can add the tail when the capability is there.
 
