@@ -622,6 +622,8 @@ public:
     void sendReply(const juce::String& addressPattern, float val);
     void sendReply(const juce::String& addressPattern, const juce::String& str);
     void sendRawReply(const juce::String& addressPattern);
+    // Fork night B (capability measure_tag): a meter read writes its own tag on the box that fired (MCPBridgeCmdOverlay.cpp).
+    bool placeMeasuredTag(juce::String const& canvas, juce::String const& tempId, bool windowRan, float peakDb);
 
     // Canvas & Table Helpers
     static juce::String normalizeCanvas(const juce::String& name);

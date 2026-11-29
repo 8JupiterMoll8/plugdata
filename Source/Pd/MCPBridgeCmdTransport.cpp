@@ -388,6 +388,11 @@ std::vector<std::string> MCPBridge::capabilityList() const
         "ai_ghost",
         // PRD overlay: short in-place AI annotations (explain on the patch)
         "ai_annotate",
+        // Fork night B (McpTagBook.h): /pd/ai_annotate takes a 4th arg, the mode: replace (default) | replace_ai (her notes stay)
+        // | merge (keyed by "key" or target; an item without text removes; her notes never touched); items may carry greyAfterMs
+        "ai_annotate_merge",
+        // Fork night B: `/meter/read <corrId> <gen> tag <canvas> <tempId>`: the measurement writes its own tag on that box (arg 22)
+        "measure_tag",
         // PRD overlay: titled regions grouping objects (structure at a glance)
         "ai_region",
         // Cinematic Viewport HUD & Subtitle overlay for video/tutorial capture

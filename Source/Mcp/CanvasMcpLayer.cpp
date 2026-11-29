@@ -18,6 +18,8 @@
 #include "Canvas.h"
 #include "Object.h"
 #include "Connection.h"
+#include "Iolet.h"
+#include "Mcp/McpAiCord.h" // fork night B: the AI cord
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include "LookAndFeel.h"
@@ -98,6 +100,8 @@ void CanvasMcpLayer::paintUnderObjects(NVGcontext* nvg, Rectangle<int> invalidRe
     // left). A small group (any other kind) is its name only, in grey. The rectangles come from mcp::aiRegionRects (padded,
     // never crossing, never cutting a member box, stacked ones share the squeeze evenly and keep 8 px under the upper one's boxes).
     if (canvas.pd && shouldShowAIRegions() && !canvas.pd->getMcp()->session.getMcpRegions(overlayKey()).empty()) {
+        NVGScopedState scopedCalmRegions(nvg);
+        if (mcpCalm) nanovg::nvgGlobalAlpha(nvg, mcp::tags::kCalmAlpha); // fork night B: calm
         auto const regions = canvas.pd->getMcp()->session.getMcpRegions(overlayKey());
         // Every region that holds boxes: the bounding box of its live members (all deleted -> auto-prune); a region with
         // no targets keeps the rectangle it was given. Pd comments are left out of the bounds (a note lies beside the boxes it
@@ -230,9 +234,16 @@ void CanvasMcpLayer::paintOverObjects(NVGcontext* nvg)
         auto const canvasBg = nvgColour(getThemeColours(canvas).canvasBackgroundColour);
         auto const anns = canvas.pd->getMcp()->session.getMcpAnnotations(overlayKey());
         auto const scene = buildAnnotationScene(); // every box, once for all the tags of this paint
+        // Fork night B (McpTagBook.h): an AI tag turns grey with age ("an old tag is not proof"), and under calm every AI tag but the
+        // newest is grey. Her notes never. The next moment a tag greys repaints once (a one-shot timer, nothing loops).
+        double const tagNow = juce::Time::getMillisecondCounterHiRes() * 0.001;
+        int const newestAi = mcp::tags::newestAiTag(anns, [](auto const& n) { return n.isArtist(); });
+        armTagAgeTimer(mcp::tags::nextGreyAt(anns, tagNow, [](auto const& n) { return mcp::tags::AgeFacts { n.t, n.greyAfterS, n.isArtist() }; }), tagNow);
         for (size_t ai = 0; ai < anns.size(); ++ai) {
             auto const& a = anns[ai];
             if (a.text.isEmpty()) continue;
+            bool const tagGrey = mcp::tags::drawGrey(mcp::tags::tagIsGrey(tagNow, a.t, a.greyAfterS, a.isArtist()), mcpCalm,
+                static_cast<int>(ai) == newestAi, a.isArtist());
             auto const frame = getAnnotationFrame(ai, scene);
             auto const& tape = frame.tag;
             if (tape.isEmpty()) continue; // all target boxes deleted
@@ -269,13 +280,18 @@ void CanvasMcpLayer::paintOverObjects(NVGcontext* nvg)
 
             // 3. The glyph (the artist's own notes have none: plain ink text) and the text with its halo.
             float const midY = tape.getCentreY();
-            mcpai::drawGlyph(nvg, mcp::aiTagOf(a.kind.toStdString()), tape.getX() + mcp::aiTagGlyphSlotPx * 0.5f - 2.0f, midY);
+            {
+                NVGScopedState scopedGlyph(nvg);
+                if (tagGrey && !isHovered) // an old (or calmed) tag's shape fades; hovering shows it whole again
+                    nanovg::nvgGlobalAlpha(nvg, mcp::tags::kAgedAlpha);
+                mcpai::drawGlyph(nvg, mcp::aiTagOf(a.kind.toStdString()), tape.getX() + mcp::aiTagGlyphSlotPx * 0.5f - 2.0f, midY);
+            }
             float const textLeft = tape.getX() + mcp::aiTagGlyphSlotPx;
             {
                 NVGScopedState scopedText(nvg);
                 // The frame cuts a text that is longer than it: never drawn past it, never over the close cross.
                 nanovg::nvgScissor(nvg, textLeft - 1.0f, tape.getY(), std::max(20.0f, tape.getWidth() - mcp::aiTagGlyphSlotPx - annotationCloseSlotPx), tape.getHeight());
-                mcpai::drawHaloText(nvg, textLeft, midY, a.text.toRawUTF8(), canvasBg, mcpai::colour(mcp::aiInk));
+                mcpai::drawHaloText(nvg, textLeft, midY, a.text.toRawUTF8(), canvasBg, mcpai::colour(tagGrey && !isHovered ? mcp::aiGrey : mcp::aiInk));
                 nanovg::nvgResetScissor(nvg);
             }
 
@@ -1010,6 +1026,8 @@ void CanvasMcpLayer::paintOverObjects(NVGcontext* nvg)
     // PRD overlay: ghost/preview of PROPOSED (uncommitted) changes. Drawn above the patch, never part of it: the artist
     // sees the change before it's real. Design round B3, widened with the widgets' family decision (owner 2026-11-22): ink at 85 %, 2 px, dotted (dash 2), no fill; the label is ink at 85 %.
     if (canvas.pd && shouldShowAIGhosts() && !canvas.pd->getMcp()->session.getMcpGhosts(overlayKey()).empty()) {
+        NVGScopedState scopedCalmGhosts(nvg);
+        if (mcpCalm) nanovg::nvgGlobalAlpha(nvg, mcp::tags::kCalmAlpha); // fork night B: calm
         constexpr float dotted = 2.0f;
         for (auto const& g : canvas.pd->getMcp()->session.getMcpGhosts(overlayKey())) {
             NVGScopedState scopedGhost(nvg);
@@ -1241,6 +1259,7 @@ bool CanvasMcpLayer::decorateObject(NVGcontext* nvg, Object& object, juce::Recta
         float const cx = static_cast<float>(b.getRight());
         float const cy = static_cast<float>(b.getY());
         NVGScopedState scopedAIState(nvg);
+        if (mcpCalm) nanovg::nvgGlobalAlpha(nvg, mcp::tags::kCalmAlpha); // fork night B: calm
         if (aiState == 1) {
             nanovg::nvgBeginPath(nvg);
             nanovg::nvgCircle(nvg, cx, cy, 3.0f);
@@ -1959,4 +1978,57 @@ void CanvasMcpLayer::updateOverlays(int const overlayState)
     showAiHud = overlayState & AIHud;
     showAiSketch = overlayState & AISketch;
     showAiReferences = overlayState & AIReferences;
+    // Fork night B: the panel's one "calm" switch, a key of its own in the overlays tree (the bit masks stay as they were).
+    bool calmNow = false;
+    if (auto overlaysTree = SettingsFile::getInstance()->getProperty<DynamicObject>("overlays"))
+        calmNow = static_cast<bool>(overlaysTree->getProperty("ai_calm"));
+    if (calmNow != mcpCalm) {
+        mcpCalm = calmNow;
+        for (auto* obj : canvas.objects) // the marks draw into each box's cached command buffer
+            if (obj)
+                obj->repaint();
+    }
+}
+
+void CanvasMcpLayer::armTagAgeTimer(std::optional<double> nextAtS, double nowS)
+{
+    if (!nextAtS) {
+        if (mcpTagAgeTimer) mcpTagAgeTimer->stopTimer();
+        return;
+    }
+    if (!mcpTagAgeTimer) mcpTagAgeTimer = std::make_unique<TagAgeTimer>(this);
+    int const ms = static_cast<int>(std::clamp((*nextAtS - nowS) * 1000.0 + 20.0, 20.0, 3600.0 * 1000.0));
+    mcpTagAgeTimer->startTimer(ms); // a later paint re-arms it to the then-next moment; a one-shot either way
+}
+
+void CanvasMcpLayer::TagAgeTimer::timerCallback()
+{
+    stopTimer();
+    layer->repaintCanvasView();
+}
+
+NVGcolor CanvasMcpLayer::aiCordColour(Connection const* c, NVGcolor normal) const
+{
+    if (!c || c->isSelected() || c->isMouseHovering())
+        return normal; // a cord she holds or points at keeps PlugData's own colour
+    auto const* out = c->outlet.get();
+    auto const* obj = out ? out->getObject() : nullptr;
+    if (!obj || !mcp::isAiIolet(std::string_view(obj->getType(false).data()), out->getIndex(), obj->numOutputs))
+        return normal;
+    bool const dark = getThemeColours(canvas).canvasBackgroundColour.getBrightness() < 0.5f;
+    auto blue = mcpai::colour(mcp::aiCordBlue(dark));
+    blue.a = normal.a; // a faded cord (the spotlight) stays faded
+    return blue;
+}
+
+NVGcolor CanvasMcpLayer::aiPortColour(Iolet const* iolet, NVGcolor normal) const
+{
+    auto const* obj = iolet ? iolet->getObject() : nullptr;
+    if (!obj)
+        return normal;
+    int const count = iolet->isInlet() ? obj->numInputs : obj->numOutputs;
+    if (!mcp::isAiIolet(std::string_view(obj->getType(false).data()), iolet->getIndex(), count))
+        return normal;
+    bool const dark = getThemeColours(canvas).canvasBackgroundColour.getBrightness() < 0.5f;
+    return mcpai::colour(mcp::aiCordBlue(dark));
 }

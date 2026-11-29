@@ -30,11 +30,13 @@
 #include "Mcp/McpWidgetFocus.h"    // the widget chip -> selection pill shortcut, and what Enter means on it
 #include "Mcp/McpTalkLine.h"       // fork night A: the talk line, the after-answer view, the engine marks
 #include "Mcp/McpPillDock.h"       // fork night A: the pill docked over a widget's talk line
+#include "Mcp/McpTagBook.h"        // fork night B: tags merge, grey with age, calm
 struct NVGcontext;
 
 class Canvas;
 class Object;
 class Connection;
+class Iolet;
 
 class CanvasMcpLayer {
 public:
@@ -513,6 +515,23 @@ public:
         CanvasMcpLayer* canvas;
     };
     std::unique_ptr<ApprovalExpiryTimer> mcpApprovalExpiryTimer;
+
+    // Fork night B (McpTagBook.h): one repaint when the next AI tag turns grey (`nextAtS` on the hi-res ms clock / 1000; nothing:
+    // no timer). Armed from the tag paint; a one-shot, never a loop.
+    void armTagAgeTimer(std::optional<double> nextAtS, double nowS);
+    struct TagAgeTimer : public juce::Timer {
+        explicit TagAgeTimer(CanvasMcpLayer* c) : layer(c) {}
+        void timerCallback() override;
+        CanvasMcpLayer* layer;
+    };
+    std::unique_ptr<TagAgeTimer> mcpTagAgeTimer;
+    // Fork night B: the overlay panel's one "calm" switch (settings overlays.ai_calm): every AI tag but the newest grey, the
+    // regions, ghosts and marks at mcp::tags::kCalmAlpha. The artist's own notes are never calmed. Read in updateOverlays.
+    bool mcpCalm = false;
+    // Fork night B (McpAiCord.h): the AI cord. A cord leaving an ai.* object's last outlet is Alphi's blue (unless selected or
+    // hovered: then PlugData's own colour); the AI in/out ports too. (Connection::render, Iolet::render, MCP-HOOK(aiCord).)
+    NVGcolor aiCordColour(Connection const* c, NVGcolor normal) const;
+    NVGcolor aiPortColour(Iolet const* iolet, NVGcolor normal) const;
 
     // P12a.1: Alphi, the robot face in a corner of the visible view (fixed screen size) while the MCP bridge runs. It is
     // THE flow-mode switch: a click turns flow mode on, the next one off (CanvasMcpFlow.cpp, McpAlphi.h). It counts a

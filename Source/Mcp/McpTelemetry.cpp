@@ -83,7 +83,7 @@ void McpHost::sendSelectionTelemetry(String const& selector, SmallArray<pd::Atom
 }
 
 // Every console line, after plugdata's console has it (Pd thread; the gensym interning of
-// each line is a P3.4 item). Was the tail of pd::Instance's console handler +
+// each line is bounded by consoleSymbols since fork night B). Was the tail of pd::Instance's console handler +
 // PluginProcessor::onConsoleMessage.
 void McpHost::consoleMessage(String const& message, bool const isError, void* const object)
 {
@@ -93,7 +93,9 @@ void McpHost::consoleMessage(String const& message, bool const isError, void* co
     if (s && s->s_thing) {
         t_atom atoms[2];
         SETFLOAT(&atoms[0], isError ? 1.0f : 0.0f);
-        SETSYMBOL(&atoms[1], gensym(message.toRawUTF8()));
+        // Fork night B: a gensym per distinct line leaked (Pd never frees a symbol); the budget bounds it.
+        auto const admitted = consoleSymbols.admit(std::string_view(message.toRawUTF8()));
+        SETSYMBOL(&atoms[1], gensym(admitted ? admitted->c_str() : "(console line not forwarded: symbol budget spent)"));
         pd_typedmess(s->s_thing, gensym("list"), 2, atoms);
     }
     // V1 /pd/console_history: every line with a monotonic sequence number (a repeat of the last line bumps its

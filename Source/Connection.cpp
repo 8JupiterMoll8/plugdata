@@ -164,6 +164,7 @@ NVGcolor Connection::getConnectionColour() const
 void Connection::render(NVGcontext* nvg)
 {
     auto connectionColour = getConnectionColour();
+    connectionColour = cnv->getMcpLayer().aiCordColour(this, connectionColour); // MCP-HOOK(aiCord): a cord from an ai.* object's last outlet is Alphi's blue
     connectionColour = cnv->getMcpLayer().spotlightWire(this, connectionColour); // MCP-HOOK(overlayTarget): the AI's path turns ink, the rest steps back
     nanovg::nvgTranslate(nvg, getX(), getY());
 

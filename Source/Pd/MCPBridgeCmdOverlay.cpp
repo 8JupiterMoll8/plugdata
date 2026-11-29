@@ -7,6 +7,7 @@
 // Bridge commands: selection, AI overlays, moodboard, canvas and GEM capture (Plan 3 P3.3): handlers moved unchanged out of MCPBridge::handlePdDomain.
 
 #include "MCPBridgeCmdCommon.h"
+#include "Mcp/McpTagBook.h" // fork night B: annotate modes, the measurement's own tag
 
     // /pd/select <canvas> <count> <tempId…> <corrId>
     // PRD 1.5: programmatically SET the GUI selection (highlight) by tempId so
@@ -182,30 +183,130 @@ void MCPBridge::pdAiGhost(const juce::String& action, const juce::OSCMessage& ms
     return;
 }
 
-    // /pd/ai_annotate <canvas> <corrId> <jsonArray>
+namespace {
+
+// Where a tag about one box goes (patch coords): the free side next to it, avoiding every box, the tags placed before it (this
+// call's and those that stay on the canvas) and the regions' name bands. Caller holds the Pd lock. Returns the anchor, the leader
+// point and the target. (Moved out of pdAiAnnotate for the measurement's own tag, fork night B.)
+McpSession::McpAnnotation placeTagNear(t_canvas* cnv, t_gobj* g, McpSession::McpAnnotation a, std::vector<McpSession::McpAnnotation> const& others,
+    std::vector<McpSession::McpRegion> const& canvasRegions)
+{
+    int x, y, w, h;
+    pd::Interface::getObjectBounds(cnv, g, &x, &y, &w, &h);
+    float const ox = static_cast<float>(x), oy = static_cast<float>(y);
+    float const ow = static_cast<float>(w), oh = static_cast<float>(h);
+    float const nw = a.text.length() * 7.0f + 28.0f; // approximate note size
+    constexpr float nh = 18.0f;
+    // Avoid overlapping ANY object or existing note.
+    std::vector<juce::Rectangle<float>> avoid;
+    for (t_gobj* y2 = cnv->gl_list; y2; y2 = y2->g_next) {
+        int bx, by, bw, bh;
+        pd::Interface::getObjectBounds(cnv, y2, &bx, &by, &bw, &bh);
+        avoid.emplace_back(static_cast<float>(bx), static_cast<float>(by),
+                           static_cast<float>(bw), static_cast<float>(bh));
+    }
+    for (auto const& an : others)
+        avoid.emplace_back(an.x - 6.0f, an.y - 9.0f, an.text.length() * 7.0f + 28.0f, 18.0f);
+    for (auto const& rg : canvasRegions) {
+        if (rg.title.isNotEmpty())
+            avoid.emplace_back(rg.x, rg.y, rg.w, 24.0f);
+    }
+    auto fits = [&](float nx, float ny) {
+        juce::Rectangle<float> r(nx, ny, nw, nh);
+        for (auto& ob : avoid) if (r.expanded(6.0f).intersects(ob)) return false;
+        return true;
+    };
+    struct Cand { float nx, ny, lx, ly; }; // note top-left + leader point
+    std::vector<Cand> const cands = {
+        { ox + ow + 14.0f, oy + oh * 0.5f - nh * 0.5f, ox + ow, oy + oh * 0.5f },       // right
+        { ox - nw - 14.0f, oy + oh * 0.5f - nh * 0.5f, ox, oy + oh * 0.5f },            // left
+        { ox, oy - nh - 20.0f, ox + ow * 0.5f, oy },                                     // above
+        { ox, oy + oh + 20.0f, ox + ow * 0.5f, oy + oh },                                // below
+        { ox + ow + 14.0f, oy - 20.0f, ox + ow, oy },                                    // upper-right
+    };
+    // Live check 2026-11-08: the left side of an object at x=40 put the note at x=-241, off the canvas.
+    Cand chosen = cands[0];
+    bool placed = false;
+    for (auto& c : cands) if (c.nx >= 0.0f && c.ny >= 0.0f && fits(c.nx, c.ny)) { chosen = c; placed = true; break; }
+    // Live check 2026-11-08: no free side next to a box in a dense column -> the note covered [+ 1] and a
+    // slider. Slide right along the object's row until it is free (leader stays on the right edge).
+    for (int step = 1; !placed && step <= 40; ++step) {
+        Cand c = cands[0];
+        c.nx += static_cast<float>(step) * 20.0f;
+        if (fits(c.nx, c.ny)) { chosen = c; placed = true; }
+    }
+    a.x = chosen.nx + 6.0f; // note anchor (tag left = a.x - 6)
+    a.y = chosen.ny + 9.0f; // note anchor (tag centre = a.y)
+    a.hasLeader = true;
+    a.leaderX = chosen.lx;
+    a.leaderY = chosen.ly;
+    return a;
+}
+
+using TagEdit = mcp::tags::TagEdit<McpSession::McpAnnotation>;
+
+// One call's edits on a canvas's tags, under the overlay lock (the artist's own edits go through the same lock, so a note she
+// adds meanwhile is never lost between a read and a write).
+void applyTagEditsOn(McpSession& session, t_canvas* cnv, std::vector<TagEdit> const& edits, mcp::tags::AnnotateMode mode)
+{
+    session.editMcpAnnotations(cnv, [&](std::vector<McpSession::McpAnnotation>& notes) {
+        notes = mcp::tags::applyTagEdits(notes, edits, mode,
+            [](McpSession::McpAnnotation const& n) { return n.isArtist(); },
+            [](McpSession::McpAnnotation const& n) { return n.keyForMerge().toStdString(); });
+    });
+}
+
+} // namespace
+
+    // /pd/ai_annotate <canvas> <corrId> <jsonArray> [mode]
     // PRD overlay: short in-place AI annotations ("why / what"), drawn as a
     // translucent tag near an object. Each item {target:tempId, text} (anchored
-    // below the object) or {x,y,text}. Empty array clears. Message-thread only;
-    // pure draw state — never touches the DSP graph.
-    // Reply: /pd/ai_annotate/reply/<corrId> <count>
+    // beside the object) or {x,y,text}; optional "kind", "key" (the merge key; default the target) and "greyAfterMs" (when the
+    // tag turns grey: default 60000, 0 = never). Message-thread only; pure draw state, never touches the DSP graph.
+    // mode (fork night B, capability ai_annotate_merge; McpTagBook.h):
+    //   (none) | replace   the whole list is replaced (an empty array clears all), today's meaning;
+    //   replace_ai         every AI tag is replaced, the artist's own notes (kind "artist") stay;
+    //   merge | append     each item replaces the AI tags of its key; an item with a key/target and no text removes them; the rest
+    //                      stays. Her notes are never touched. At most 32 AI tags stay (the oldest AI tag goes).
+    //   In replace_ai and merge an item cannot be of kind "artist" (it is drawn as "info"): the AI never writes in her hand.
+    //   Any other word: refused, nothing changes (reply -1 and an "error: ..." text).
+    // Reply: /pd/ai_annotate/reply/<corrId> <placed count> <json details of the placed tags>
 void MCPBridge::pdAiAnnotate(const juce::String& action, const juce::OSCMessage& msg)
 {
     auto canvasName    = normalizeCanvas(getArgString(msg[0]));
     auto correlationId = msg.size() > 1 ? getArgString(msg[1]) : "0";
     auto jsonStr       = msg.size() > 2 ? getArgString(msg[2]) : juce::String("[]");
+    auto modeWord      = msg.size() > 3 ? getArgString(msg[3]) : juce::String();
+
+    auto const parsedMode = mcp::tags::parseAnnotateMode(modeWord.toStdString());
+    if (!parsedMode) {
+        juce::Array<juce::var> err;
+        err.add(-1.0f);
+        err.add("error: unknown annotate mode '" + modeWord.substring(0, 24) + "' (replace | replace_ai | merge)");
+        sendReply("/pd/ai_annotate/reply/" + correlationId, err);
+        return;
+    }
+    auto const mode = *parsedMode;
 
     t_canvas* cnv = processor->getMcp()->getCanvasBySymbol(canvasName);
     if (!cnv) { sendReply("/pd/ai_annotate/reply/" + correlationId, 0.0f); return; }
 
     auto parsed = juce::JSON::parse(jsonStr);
 
-    postMessage([proc = processor, cnv, canvasName, correlationId, bridge = this, parsed]() {
+    postMessage([proc = processor, cnv, canvasName, correlationId, bridge = this, parsed, mode]() {
         if (mcpCanvasGone(cnv)) { bridge->sendReply("/pd/ai_annotate/reply/" + correlationId, 0.0f); return; } // P3.4 S4: closed since the handler ran
         // P3.4 S11 (TSan): the Pd lock before the overlay lock, the order the GUI's sync and paint use.
         // 2026-11-22: tags belong to THIS canvas (keyed by `cnv`); built locally (the placement below avoids the earlier tags of
-        // this call and the canvas's regions), then swapped in under the overlay lock.
+        // this call, the tags that stay on the canvas and the canvas's regions), then applied under the overlay lock.
+        auto& session = proc->getMcp()->session;
         std::vector<McpSession::McpAnnotation> built;
-        auto const canvasRegions = proc->getMcp()->session.getMcpRegions(cnv);
+        std::vector<TagEdit> edits;
+        auto const canvasRegions = session.getMcpRegions(cnv);
+        std::vector<McpSession::McpAnnotation> staying; // what this call leaves on the canvas (for the placement only)
+        if (mode != mcp::tags::AnnotateMode::Replace)
+            for (auto const& n : session.getMcpAnnotations(cnv))
+                if (mode == mcp::tags::AnnotateMode::Merge || n.isArtist()) staying.push_back(n);
+        bool const keyed = mode != mcp::tags::AnnotateMode::Replace;
         sys_lock();
         if (auto* arr = parsed.getArray()) {
             for (auto const& v : *arr) {
@@ -214,71 +315,35 @@ void MCPBridge::pdAiAnnotate(const juce::String& action, const juce::OSCMessage&
                 McpSession::McpAnnotation a;
                 a.text = o->getProperty("text").toString();
                 a.kind = o->getProperty("kind").toString();
+                if (keyed && a.isArtist()) a.kind = "info"; // never in her hand
                 a.t = juce::Time::getMillisecondCounterHiRes() * 0.001;
-                if (a.text.isEmpty()) continue;
+                a.mergeKey = o->getProperty("key").toString().substring(0, 128);
+                a.greyAfterS = mcp::tags::greyAfterFromMs(o->hasProperty("greyAfterMs") ? static_cast<double>(o->getProperty("greyAfterMs")) : -1.0);
                 auto target = o->getProperty("target").toString();
+                if (a.text.isEmpty()) {
+                    // merge: an item without words takes the AI tags of its key away (its box may be gone already)
+                    auto const key = a.mergeKey.isNotEmpty() ? a.mergeKey : target;
+                    if (mode == mcp::tags::AnnotateMode::Merge && key.isNotEmpty())
+                        edits.push_back(TagEdit { key.toStdString(), std::nullopt });
+                    continue;
+                }
                 if (target.isNotEmpty()) {
                     t_gobj* g = proc->getMcp()->resolveStableId(canvasName, target);
                     if (!g) continue;
-                    int x, y, w, h;
-                    pd::Interface::getObjectBounds(cnv, g, &x, &y, &w, &h);
-                    float const ox = static_cast<float>(x), oy = static_cast<float>(y);
-                    float const ow = static_cast<float>(w), oh = static_cast<float>(h);
-                    float const nw = a.text.length() * 7.0f + 28.0f; // approximate note size
-                    constexpr float nh = 18.0f;
-                    // Avoid overlapping ANY object or existing note.
-                    std::vector<juce::Rectangle<float>> avoid;
-                    for (t_gobj* y2 = cnv->gl_list; y2; y2 = y2->g_next) {
-                        int bx, by, bw, bh;
-                        pd::Interface::getObjectBounds(cnv, y2, &bx, &by, &bw, &bh);
-                        avoid.emplace_back(static_cast<float>(bx), static_cast<float>(by),
-                                           static_cast<float>(bw), static_cast<float>(bh));
-                    }
-                    for (auto const& an : built)
-                        avoid.emplace_back(an.x - 6.0f, an.y - 9.0f, an.text.length() * 7.0f + 28.0f, 18.0f);
-                    for (auto const& rg : canvasRegions) {
-                        if (rg.title.isNotEmpty())
-                            avoid.emplace_back(rg.x, rg.y, rg.w, 24.0f);
-                    }
-                    auto fits = [&](float nx, float ny) {
-                        juce::Rectangle<float> r(nx, ny, nw, nh);
-                        for (auto& ob : avoid) if (r.expanded(6.0f).intersects(ob)) return false;
-                        return true;
-                    };
-                    struct Cand { float nx, ny, lx, ly; }; // note top-left + leader point
-                    std::vector<Cand> const cands = {
-                        { ox + ow + 14.0f, oy + oh * 0.5f - nh * 0.5f, ox + ow, oy + oh * 0.5f },       // right
-                        { ox - nw - 14.0f, oy + oh * 0.5f - nh * 0.5f, ox, oy + oh * 0.5f },            // left
-                        { ox, oy - nh - 20.0f, ox + ow * 0.5f, oy },                                     // above
-                        { ox, oy + oh + 20.0f, ox + ow * 0.5f, oy + oh },                                // below
-                        { ox + ow + 14.0f, oy - 20.0f, ox + ow, oy },                                    // upper-right
-                    };
-                    // Live check 2026-11-08: the left side of an object at x=40 put the note at x=-241, off the canvas.
-                    Cand chosen = cands[0];
-                    bool placed = false;
-                    for (auto& c : cands) if (c.nx >= 0.0f && c.ny >= 0.0f && fits(c.nx, c.ny)) { chosen = c; placed = true; break; }
-                    // Live check 2026-11-08: no free side next to a box in a dense column -> the note covered [+ 1] and a
-                    // slider. Slide right along the object's row until it is free (leader stays on the right edge).
-                    for (int step = 1; !placed && step <= 40; ++step) {
-                        Cand c = cands[0];
-                        c.nx += static_cast<float>(step) * 20.0f;
-                        if (fits(c.nx, c.ny)) { chosen = c; placed = true; }
-                    }
-                    a.x = chosen.nx + 6.0f; // note anchor (tag left = a.x - 6)
-                    a.y = chosen.ny + 9.0f; // note anchor (tag centre = a.y)
-                    a.hasLeader = true;
-                    a.leaderX = chosen.lx;
-                    a.leaderY = chosen.ly;
                     a.targetId = target;
+                    std::vector<McpSession::McpAnnotation> others = staying;
+                    others.insert(others.end(), built.begin(), built.end());
+                    a = placeTagNear(cnv, g, std::move(a), others, canvasRegions);
                 } else {
                     a.x = static_cast<float>(o->getProperty("x"));
                     a.y = static_cast<float>(o->getProperty("y"));
                 }
                 built.push_back(a);
+                edits.push_back(TagEdit { a.keyForMerge().toStdString(), a });
             }
         }
         sys_unlock();
-        proc->getMcp()->session.setMcpAnnotations(cnv, built);
+        applyTagEditsOn(session, cnv, edits, mode);
         mcpPruneGoneOverlayCanvases(proc);
         proc->getMcp()->gui().repaintView(cnv);
         juce::var details = juce::Array<juce::var>();
@@ -292,6 +357,7 @@ void MCPBridge::pdAiAnnotate(const juce::String& action, const juce::OSCMessage&
             d->setProperty("hasLeader", an.hasLeader);
             d->setProperty("leaderX", an.leaderX);
             d->setProperty("leaderY", an.leaderY);
+            if (an.mergeKey.isNotEmpty()) d->setProperty("key", an.mergeKey);
             details.append(d);
         }
         juce::Array<juce::var> replyArgs;
@@ -300,6 +366,45 @@ void MCPBridge::pdAiAnnotate(const juce::String& action, const juce::OSCMessage&
         bridge->sendReply("/pd/ai_annotate/reply/" + correlationId, replyArgs);
     });
     return;
+}
+
+// Fork night B: a measurement writes its own tag (/meter/read ... tag <canvas> <tempId>, capability measure_tag). The words come
+// from the meter's own numbers (mcp::tags::measuredTag); the tag is merged under the box's tool key (mcp::tags::toolTagKey), so
+// it replaces the last tool word on that box and never touches the artist's notes. Any thread; the work is posted. Returns
+// false when the canvas or the box is unknown now (nothing is posted then).
+bool MCPBridge::placeMeasuredTag(juce::String const& canvasArg, juce::String const& tempId, bool windowRan, float peakDb)
+{
+    if (!processor || !mcp::tags::plausibleTempId(tempId.toStdString())) return false;
+    auto const canvasName = normalizeCanvas(canvasArg);
+    t_canvas* cnv = processor->getMcp()->getCanvasBySymbol(canvasName);
+    if (!cnv) return false;
+    auto const words = mcp::tags::measuredTag(windowRan, peakDb);
+    postMessage([proc = processor, cnv, canvasName, tempId, words]() {
+        if (mcpCanvasGone(cnv)) return;
+        auto& session = proc->getMcp()->session;
+        McpSession::McpAnnotation a;
+        a.text = juce::String(words.text);
+        a.kind = juce::String(words.kind);
+        a.t = juce::Time::getMillisecondCounterHiRes() * 0.001;
+        a.mergeKey = juce::String(mcp::tags::toolTagKey(tempId.toStdString()));
+        a.targetId = tempId;
+        auto const canvasRegions = session.getMcpRegions(cnv);
+        auto others = session.getMcpAnnotations(cnv);
+        bool placed = false;
+        sys_lock();
+        if (t_gobj* g = proc->getMcp()->resolveStableId(canvasName, tempId)) {
+            // the tag it replaces is not in the way of its successor
+            others.erase(std::remove_if(others.begin(), others.end(), [&](auto const& n) { return !n.isArtist() && n.keyForMerge() == a.mergeKey; }), others.end());
+            a = placeTagNear(cnv, g, std::move(a), others, canvasRegions);
+            placed = true;
+        }
+        sys_unlock();
+        if (!placed) return;
+        applyTagEditsOn(session, cnv, { TagEdit { a.mergeKey.toStdString(), a } }, mcp::tags::AnnotateMode::Merge);
+        mcpPruneGoneOverlayCanvases(proc);
+        proc->getMcp()->gui().repaintView(cnv);
+    });
+    return true;
 }
 
     // /pd/ai_region <canvas> <corrId> <jsonArray>

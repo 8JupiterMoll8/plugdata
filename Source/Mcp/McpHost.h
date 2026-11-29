@@ -20,6 +20,7 @@
 #include "Mcp/McpCeilingConsole.h"
 #include "Mcp/McpTabTokens.h"
 #include "Mcp/McpTalkLine.h" // fork night A: what the engine did for the AI (the after-answer marks)
+#include "Mcp/McpSymbolBudget.h" // fork night B: the console lines interned as Pd symbols are bounded
 #include <map>
 #include <mutex>
 #include <optional>
@@ -305,6 +306,9 @@ public:
 
     PluginProcessor& processor;
     McpSession session;
+    // Fork night B: every console line forwarded to [r #plugdata_mcp_console] is a Pd symbol for life; at most 4096 distinct
+    // lines (cut to 240 bytes) are interned, later new lines arrive as one fixed word (McpTelemetry.cpp consoleMessage).
+    mcp::SymbolBudget consoleSymbols;
     // tempIds, serials and the identity version (P3.5: the only identity state).
     mcp::IdentityService identity;
     // Fork night A (McpTalkLine.h): the boxes the AI's batch created or retyped / relabelled, with the text before and after. Written

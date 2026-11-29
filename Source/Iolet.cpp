@@ -87,7 +87,8 @@ void Iolet::render(NVGcontext* nvg)
     if (isHovering)
         iB.expand(1.0f, 1.0f);
 
-    nanovg::nvgDrawRoundedRect(nvg, iB.getX(), iB.getY(), iB.getWidth(), iB.getHeight(), innerCol, nvgColour(colours.objectOutlineColour), getPlugDataLook(*this).getUseSquareIolets() ? 0.0f : iB.getWidth() * 0.5f);
+    auto const portCol = isLocked ? innerCol : object->cnv->getMcpLayer().aiPortColour(this, innerCol); // MCP-HOOK(aiCord): an ai.* object's AI in/out port is Alphi's blue
+    nanovg::nvgDrawRoundedRect(nvg, iB.getX(), iB.getY(), iB.getWidth(), iB.getHeight(), portCol, nvgColour(colours.objectOutlineColour), getPlugDataLook(*this).getUseSquareIolets() ? 0.0f : iB.getWidth() * 0.5f);
 }
 
 bool Iolet::hitTest(int const x, int const y)

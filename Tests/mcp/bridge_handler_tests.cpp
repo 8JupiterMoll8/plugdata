@@ -8088,6 +8088,115 @@ void runOverlayCanvasCases(Harness& h, PluginProcessor& processor)
     absFile.deleteFile();
 }
 
+// Fork night B (2026-11-29, "her notes never wiped"): /pd/ai_annotate's mode word (capability ai_annotate_merge) and the
+// measurement's own tag (capability measure_tag). The artist's own note (kind "artist", put in place the way the canvas's note
+// editor does) survives merge, replace_ai and a removal on the very same box; replace (no mode) keeps today's meaning; an unknown
+// mode is refused with nothing changed; a meter read with `tag <canvas> <tempId>` writes a tag under the box's tool key, and the
+// next one on that box replaces it (no audio block ran here: "fired: not measured", kind guess).
+void runTagMergeCases(Harness& h, PluginProcessor& processor)
+{
+    std::printf("tags merge, her notes stay, the measurement's own tag (fork night B)\n");
+    CHECK(hasCap(h, "ai_annotate_merge", "tm0"));
+    CHECK(hasCap(h, "measure_tag", "tm0b"));
+    clearMain(h, "tm1");
+    auto made = h.call("/pd/batch_atomic",
+        { "main", "tm2", 0, 0, 0, 2, 0,
+            "tm_lop", 200, 200, "obj", "lop~", 1, "900",
+            "tm_osc", 200, 100, "obj", "osc~", 1, "220",
+            0, 5, 10, 0 },
+        "/pd/batch_atomic/reply/tm2");
+    CHECK(made.has_value() && made->num(0) == 2);
+    auto* host = processor.getMcp();
+    auto& session = host->session;
+    t_canvas* mainCnv = nullptr;
+    host->pdWait([&] { mainCnv = host->getCanvasBySymbol("main"); }, 3000);
+    CHECK(mainCnv != nullptr);
+    if (!mainCnv) return;
+    auto const annotate = [&](char const* corr, juce::String const& json, char const* mode) {
+        if (mode)
+            return h.call("/pd/ai_annotate", { "main", corr, json, mode }, std::string("/pd/ai_annotate/reply/") + corr, 5000);
+        return h.call("/pd/ai_annotate", { "main", corr, json }, std::string("/pd/ai_annotate/reply/") + corr, 5000);
+    };
+    auto const putHers = [&] {
+        McpSession::McpAnnotation n;
+        n.text = "keep it dark";
+        n.kind = "artist";
+        n.targetId = "tm_lop";
+        n.x = 300;
+        n.y = 200;
+        session.editMcpAnnotations(mainCnv, [&](auto& notes) { notes.push_back(n); });
+    };
+    auto const count = [&](auto pred) {
+        int c = 0;
+        for (auto const& n : session.getMcpAnnotations(mainCnv))
+            if (pred(n)) ++c;
+        return c;
+    };
+    auto const hersThere = [&] { return count([](auto const& n) { return n.isArtist() && n.text == "keep it dark"; }) == 1; };
+    auto const until = [](auto pred, int ms) {
+        for (int waited = 0; waited < ms; waited += 10) {
+            if (pred()) return true;
+            sleepMs(10);
+        }
+        return pred();
+    };
+
+    CHECK(annotate("tm3", "[]", nullptr).has_value()); // a clean canvas
+    putHers();
+    // merge on her box: hers stays, his comes in
+    auto m1 = annotate("tm4", R"([{"target":"tm_lop","text":"900 -> 2400 Hz","kind":"fact"}])", "merge");
+    CHECK(m1.has_value() && m1->num(0) == 1);
+    CHECK(hersThere());
+    CHECK(count([](auto const& n) { return n.text == "900 -> 2400 Hz"; }) == 1);
+    // the next merge on the same box replaces his word, not hers; another box is added beside it
+    auto m2 = annotate("tm5", R"([{"target":"tm_lop","text":"2400 -> 1800 Hz","kind":"fact"},{"target":"tm_osc","text":"saw","kind":"info","greyAfterMs":0}])", "merge");
+    CHECK(m2.has_value() && m2->num(0) == 2);
+    CHECK(hersThere());
+    CHECK(count([](auto const& n) { return n.text == "900 -> 2400 Hz"; }) == 0);
+    CHECK(count([](auto const& n) { return n.text == "2400 -> 1800 Hz"; }) == 1);
+    CHECK(count([](auto const& n) { return n.text == "saw" && n.greyAfterS == 0.0; }) == 1);
+    // an AI item cannot write in her hand
+    CHECK(annotate("tm6", R"([{"target":"tm_osc","text":"forged","kind":"artist"}])", "merge").has_value());
+    CHECK(count([](auto const& n) { return n.text == "forged" && !n.isArtist(); }) == 1);
+    // a removal by target takes only his tags on that box
+    CHECK(annotate("tm7", R"([{"target":"tm_lop","text":""}])", "merge").has_value());
+    CHECK(hersThere());
+    CHECK(count([](auto const& n) { return !n.isArtist() && n.targetId == "tm_lop"; }) == 0);
+    // replace_ai: every AI tag goes, hers stays
+    CHECK(annotate("tm8", R"([{"x":10,"y":10,"text":"fresh","kind":"info"}])", "replace_ai").has_value());
+    CHECK(hersThere());
+    CHECK(count([](auto const& n) { return !n.isArtist(); }) == 1);
+    // an unknown mode is refused, nothing changes
+    auto bad = annotate("tm9", R"([{"x":10,"y":10,"text":"x"}])", "mrege");
+    CHECK(bad.has_value() && bad->num(0) == -1 && bad->str(1).rfind("error:", 0) == 0);
+    CHECK(hersThere() && count([](auto const&) { return true; }) == 2);
+    // the measurement's own tag: twice on one box = one tag (the tool key), hers untouched
+    h.call("/meter/arm", { "tm10" }, "/meter/arm/reply/tm10");
+    auto r1 = h.call("/meter/read", { "tm11", -1, "tag", "main", "tm_lop" }, "/meter/read/reply/tm11", 3000);
+    CHECK(r1.has_value() && r1->args.size() >= 23 && r1->num(22) == 1);
+    CHECK(until([&] { return count([](auto const& n) { return n.mergeKey == "tool:tm_lop"; }) == 1; }, 2000));
+    h.call("/meter/arm", { "tm12" }, "/meter/arm/reply/tm12");
+    auto r2 = h.call("/meter/read", { "tm13", -1, "tag", "main", "tm_lop" }, "/meter/read/reply/tm13", 3000);
+    CHECK(r2.has_value() && r2->num(22) == 1);
+    sleepMs(300);
+    CHECK(count([](auto const& n) { return n.mergeKey == "tool:tm_lop"; }) == 1);
+    CHECK(count([](auto const& n) { return n.mergeKey == "tool:tm_lop" && n.text.startsWith("fired: ") && (n.kind == "fact" || n.kind == "guess"); }) == 1);
+    CHECK(hersThere());
+    // an unknown box: not posted (0), nothing added
+    auto r3 = h.call("/meter/read", { "tm14", -1, "tag", "main", "no_such_box" }, "/meter/read/reply/tm14", 3000);
+    CHECK(r3.has_value() && r3->num(22) == 1); // the canvas is known: posted; the box is resolved on the message thread
+    sleepMs(300);
+    CHECK(count([](auto const& n) { return n.mergeKey == "tool:no_such_box"; }) == 0);
+    auto r4 = h.call("/meter/read", { "tm15", -1, "tag", "pd-nope", "tm_lop" }, "/meter/read/reply/tm15", 3000);
+    CHECK(r4.has_value() && r4->num(22) == 0);
+    // a read without the tail has no arg 22
+    auto r5 = h.call("/meter/read", { "tm16" }, "/meter/read/reply/tm16", 3000);
+    CHECK(r5.has_value() && r5->args.size() == 22);
+    CHECK(annotate("tm17", "[]", nullptr).has_value()); // replace (today's meaning) clears all, hers too
+    CHECK(session.getMcpAnnotations(mainCnv).empty());
+    clearMain(h, "tm18");
+}
+
 // S6.6 (audit A20): the live props of an IEM GUI carry its label, so a control the builder named (`hsl ... morph_s
 // morph_r morph`) can be read back as named. The label slot is iemgui_new_getnames' index + 2 in each constructor:
 // hsl/vsl/nbx 8, tgl 4, bng 6, hradio/vradio 6. An `empty` label is no label: the property is absent.
@@ -8987,6 +9096,7 @@ int main()
             runApprovalCases(harness, processor);
             runAlphiSayCases(harness, processor);
             runOverlayCanvasCases(harness, processor);
+            runTagMergeCases(harness, processor);
             runChatListenerCases(harness, *bridge);
             runPillLaneCases(harness, *bridge);
             runLimiterPatchCases(processor);

@@ -3,6 +3,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <utility>
+#include <vector> // MCP-CARRIED(overlay-ai-toggles)
 
 #include "Constants.h"
 #include "PluginEditor.h"
@@ -126,7 +127,7 @@ public:
         connectionLabel.setFont(Fonts::getSemiBoldFont().withHeight(14));
         addAndMakeVisible(connectionLabel);
 
-        aiLabel.setText("AI Copilot", dontSendNotification); // MCP-CARRIED(overlay-ai-toggles)
+        aiLabel.setText("Alphi on the canvas", dontSendNotification); // MCP-CARRIED(overlay-ai-toggles): fork night B, the panel by meaning (v39)
         aiLabel.setFont(Fonts::getSemiBoldFont().withHeight(14));
         addAndMakeVisible(aiLabel);
 
@@ -141,13 +142,29 @@ public:
         connection.add(new OverlaySelector(overlayTree, Order, "order", "Order", "Trigger order of multiple outlets"));
         connection.add(new OverlaySelector(overlayTree, Behind, "behind", "Behind", "Connection cables behind objects"));
 
-        aiGroup.add(new OverlaySelector(overlayTree, AIState, "ai_state", "Markers", "AI change breadcrumbs: light up what changed, then fade (changed / proposed / error)")); // MCP-CARRIED(overlay-ai-toggles)
-        aiGroup.add(new OverlaySelector(overlayTree, AIRegions, "ai_regions", "Regions", "Titled modular bay backplates"));
-        aiGroup.add(new OverlaySelector(overlayTree, AIAnnotations, "ai_annotations", "Notes", "In-canvas explanation tags"));
-        aiGroup.add(new OverlaySelector(overlayTree, AIGhosts, "ai_ghosts", "Ghosts", "Proposed uncommitted changes"));
-        aiGroup.add(new OverlaySelector(overlayTree, AIHud, "ai_hud", "Cinema HUD", "Cinema subtitle & status bar"));
-        aiGroup.add(new OverlaySelector(overlayTree, AISketch, "ai_sketch", "Sketch", "Live stylus and mouse sketch ink layer"));
-        aiGroup.add(new OverlaySelector(overlayTree, AIReferences, "ai_references", "References", "Pasted schematics & reference images layer"));
+        // MCP-CARRIED(overlay-ai-toggles): fork night B, sorted by meaning (picture v39): his ideas / what he did / structure / yours.
+        // The same settings bits and keys as before; only the order and the names changed (the old name is in each tooltip).
+        aiGroup.add(new OverlaySelector(overlayTree, AIGhosts, "ai_ghosts", "Ghosts", "His ideas: proposed changes, not in the patch yet"));
+        aiGroup.add(new OverlaySelector(overlayTree, AIAnnotations, "ai_annotations", "Tags", "What he did: his words on the boxes; an old tag turns grey (was: Notes)"));
+        aiGroup.add(new OverlaySelector(overlayTree, AIState, "ai_state", "Marks", "What he did: a shape on a box he changed, proposed or found wrong (was: Markers)"));
+        aiGroup.add(new OverlaySelector(overlayTree, AIHud, "ai_hud", "Steps", "What he did: the status line of his steps (was: Cinema HUD)"));
+        aiGroup.add(new OverlaySelector(overlayTree, AIRegions, "ai_regions", "Groups", "Structure: the parts of the patch, named (was: Regions)"));
+        aiGroup.add(new OverlaySelector(overlayTree, AIReferences, "ai_references", "Pictures", "Yours: the pictures you pasted, he can look again (was: References)"));
+        aiGroup.add(new OverlaySelector(overlayTree, AISketch, "ai_sketch", "Sketch", "Yours: the pen layer (switched off for now)"));
+        for (auto const& [title, first] : { std::pair<char const*, int> { "HIS IDEAS", 0 }, { "WHAT HE DID", 1 }, { "STRUCTURE", 4 }, { "YOURS", 5 } }) {
+            auto* section = aiSections.add(new Label());
+            section->setText(title, dontSendNotification);
+            section->setFont(Fonts::getSemiBoldFont().withHeight(11));
+            section->setAlpha(0.6f);
+            aiSectionFirst.push_back(first);
+            addAndMakeVisible(section);
+        }
+        // The one "calm" switch (settings overlays.ai_calm): his tags but the newest go grey, his groups, ideas and marks step back.
+        calmValue = static_cast<bool>(overlayTree->getProperty("ai_calm"));
+        calmValue.addListener(this);
+        calmToggle.reset(new PropertiesPanel::BoolComponent("Calm", calmValue, { "No", "Yes" }));
+        calmToggle->setTooltip("Calm: only his newest tag in colour; his groups, ideas and marks step back. Your notes stay as they are.");
+        addAndMakeVisible(*calmToggle);
 
         debugModeValue.referTo(SettingsFile::getInstance()->getPropertyAsValue("debug_connections"));
         debugModeValue.addListener(this);
@@ -165,13 +182,17 @@ public:
                 addAndMakeVisible(item);
             }
         }
-        setSize(500, 260); // MCP-CARRIED(overlay-ai-toggles)
+        setSize(500, 380); // MCP-CARRIED(overlay-ai-toggles): fork night B, four section names and the calm row
     }
 
     void valueChanged(Value& v) override
     {
         if (v.refersToSameSourceAs(debugModeValue)) {
             set_plugdata_debugging_enabled(getValue<bool>(debugModeValue));
+        }
+        if (v.refersToSameSourceAs(calmValue)) { // MCP-CARRIED(overlay-ai-toggles): fork night B, the calm switch
+            SettingsFile::getInstance()->getProperty<DynamicObject>("overlays")->setProperty("ai_calm", getValue<bool>(calmValue) ? 1 : 0);
+            SettingsFile::getInstance()->triggerSettingsChange("overlays");
         }
     }
 
@@ -206,8 +227,13 @@ public:
         connectionDebugToggle->setBounds(col2.removeFromTop(itemHeight)); // MCP-CARRIED(overlay-ai-toggles)
 
         aiLabel.setBounds(col3.removeFromTop(labelHeight));
-        for (auto const& item : aiGroup) {
-            item->setBounds(col3.removeFromTop(itemHeight));
+        calmToggle->setBounds(col3.removeFromTop(itemHeight)); // MCP-CARRIED(overlay-ai-toggles): fork night B, calm first, then the sections
+        col3.removeFromTop(4);
+        for (int i = 0; i < aiGroup.size(); ++i) {
+            for (size_t k = 0; k < aiSectionFirst.size(); ++k)
+                if (aiSectionFirst[k] == i)
+                    aiSections[static_cast<int>(k)]->setBounds(col3.removeFromTop(18));
+            aiGroup[i]->setBounds(col3.removeFromTop(itemHeight));
         }
     }
 
@@ -277,6 +303,10 @@ private:
 
     Value debugModeValue;
     std::unique_ptr<PropertiesPanel::BoolComponent> connectionDebugToggle;
+    Value calmValue;                                           // MCP-CARRIED(overlay-ai-toggles): fork night B
+    std::unique_ptr<PropertiesPanel::BoolComponent> calmToggle; // the one calm switch
+    OwnedArray<Label> aiSections;                              // his ideas / what he did / structure / yours
+    std::vector<int> aiSectionFirst;                           // the first aiGroup row of each section
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(OverlayDisplaySettings)
 };

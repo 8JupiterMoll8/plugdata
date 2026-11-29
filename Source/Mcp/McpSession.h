@@ -104,6 +104,12 @@ struct McpSession {
         double t = 0;          // creation time (s) — notes auto-fade after a TTL
         bool hasLeader = false;      // draw a thin line from the note to the object
         float leaderX = 0, leaderY = 0; // point on the object the line points to
+        // Fork night B (McpTagBook.h): the key a merge replaces (an item's "key", else its target), and the seconds after which
+        // an AI tag is drawn grey (0 = never; the artist's own note never greys).
+        juce::String mergeKey;
+        double greyAfterS = 60.0;
+        bool isArtist() const { return kind.equalsIgnoreCase("artist"); }
+        juce::String keyForMerge() const { return mergeKey.isNotEmpty() ? mergeKey : targetId; }
     };
     mcp::CanvasOverlayLists<McpAnnotation> mcpAnnotationLists;
     std::vector<McpAnnotation> getMcpAnnotations(OverlayKey canvas) const { juce::ScopedLock sl(mcpOverlayLock); return mcpAnnotationLists.get(canvas); }
