@@ -127,13 +127,29 @@ void CanvasMcpLayer::updateSelectionPill()
             return;
         }
 
-        pillW = 380 + pillLaneChipW; // the prompt field keeps its width; the QUICK / DEEP chip sits before the send arrow
-        pillH = 28;
-        // Position purely in CANVAS content coords (same space as obj->getBounds()).
-        pillX = bounds.getCentreX() - pillW / 2;
-        pillY = bounds.getBottom() + 10;
-        editorX = 30;
-        editorW = pillW - 30 - 32 - pillLaneChipW; // [⚡] ...prompt field... [QUICK|DEEP] [↵]
+        Object* dockBox = nullptr;
+        mcp::PillDock dock;
+        mcpPillDocked = dockedPillTarget(selectedObjects, dockBox, dock);
+        if (mcpPillDocked) {
+            // Fork night A: exactly over the widget's talk line (the rect the widget's chip sent), one line.
+            auto const f = dockedPillFrame(*dockBox, dock);
+            pillX = f.getX();
+            pillY = f.getY();
+            pillW = f.getWidth();
+            pillH = f.getHeight();
+            mcpPillSubject = juce::String::fromUTF8(dock.subject);
+        } else {
+            // Fork night A: the talk line under the selection (+ | chip | words | quick/deep | Enter), wider for his sentence.
+            pillW = 460;
+            pillH = 30;
+            // Position purely in CANVAS content coords (same space as obj->getBounds()).
+            pillX = bounds.getCentreX() - pillW / 2;
+            pillY = bounds.getBottom() + 10;
+            mcpPillSubject = {};
+        }
+        layoutTalkLine(pillW, selectedObjects);
+        editorX = static_cast<int>(mcpTalkLayout.textX);
+        editorW = std::max(40, static_cast<int>(mcpTalkLayout.textRight - mcpTalkLayout.textX));
     }
 
     mcpSelectionPillFrame = juce::Rectangle<int>(pillX, pillY, pillW, pillH);
@@ -160,8 +176,10 @@ void CanvasMcpLayer::updateSelectionPill()
         mcpSelectionPill->setColour(juce::TextEditor::highlightColourId, greyColour.withAlpha(0.35f));
         mcpSelectionPill->setColour(juce::TextEditor::highlightedTextColourId, inkColour);
         mcpSelectionPill->setColour(juce::CaretComponent::caretColourId, inkColour);
-        mcpSelectionPill->setFont(juce::Font("Inter", 13.0f, juce::Font::plain));
-        mcpSelectionPill->applyFontToAllText(juce::Font("Inter", 13.0f, juce::Font::plain));
+        // Fork night A: the talk line's words in a heavier face, readable at 100 % (owner: pale small text is not enough).
+        auto const talkFont = Fonts::getSemiBoldFont().withHeight(mcp::kTalkTextPx);
+        mcpSelectionPill->setFont(talkFont);
+        mcpSelectionPill->applyFontToAllText(talkFont);
         mcpSelectionPill->setBorder(juce::BorderSize<int>(0, 0, 0, 0));
         mcpSelectionPill->setIndents(2, 0);
         mcpSelectionPill->setJustification(juce::Justification::centredLeft);
@@ -196,7 +214,7 @@ void CanvasMcpLayer::updateSelectionPill()
     // Object mode: room on the left for + and on the right for 🎙️ Mic.
     // Sketch mode: room for the [⚡ Build] chip and the [↩ Undo] [🗑 Clear] pair.
     // edH = 30 gives generous headroom and descender room so text is never clipped at the bottom.
-    int const edH = 30;
+    int const edH = std::min(30, std::max(16, pillH - 2));
     int const edY = pillY + (pillH - edH) / 2;
     if (sketchStrip) {
         // Mood strip: no prompt field. Park the editor off-cells (still "visible"
@@ -272,6 +290,8 @@ bool CanvasMcpLayer::focusPillOn(Object* object, mcp::WidgetPillTarget const& ta
     mcpPillRequested = true;
     mcpPillDrawerMode = 0;
     mcpPaletteFrame = {};
+    // The focus is known before the pill is laid out: a chip that sent its talk line's rect gets the DOCKED pill (dockedPillTarget).
+    mcpWidgetFocus = { true, wasLocked, wasPresentation, object->getPointer(), target };
     updateSelectionPill();
     if (!mcpSelectionPill || !mcpSelectionPill->isVisible()) {
         // nothing to type into: give the canvas its mode back, the widget asks at once (it hears no `focused`)
@@ -428,6 +448,7 @@ void CanvasMcpLayer::submitSelectionPill(bool queueForChat)
         // bridge-owned map — the server never guesses from its identity mirror.
         // The chip's lane: DEEP sends "queue" on the wire (the deep lane), QUICK "spawn" (the in-app lane).
         auto* laneBridge = canvas.pd->getMcp()->getMCPBridge();
+        armAfterAnswer(selected); // fork night A: his next line shows what he did, beside this selection
         sendPillPrompt(prompt, queueForChat || (laneBridge != nullptr && laneBridge->isPillDeepLane()));
         mcpSelectionPill->setText(juce::String(), false);
     }
@@ -523,6 +544,7 @@ void CanvasMcpLayer::SelectionPillAnimator::timerCallback()
     // second while anything was selected). Alphi calm (McpPillMotion.h): and only while one of those moves, on a canvas
     // that is on screen; otherwise the timer drops to a slow look-in (a state check, no repaint).
     auto& layer = *canvas;
+    layer.followDockedPill(); // fork night A: a docked pill goes with its widget (bounds only set when they changed)
     mcp::PillAnimInput in;
     in.showing = layer.canvas.isShowing();
     in.moodStrip = layer.mcpPillSketchMode && layer.mcpCompletedStrokes.empty();
@@ -732,8 +754,9 @@ juce::String fitAnswerToWidth(NVGcontext* nvg, juce::String const& text, float r
 }
 } // namespace
 
-void CanvasMcpLayer::onChatLine(juce::String const& role, juce::String const& text)
+void CanvasMcpLayer::onChatLine(juce::String const& role, juce::String const& text, juce::String const& mark)
 {
+    onTalkChat(role, text, mark); // fork night A: his last sentence, and the after-answer view (CanvasMcpTalkLine.cpp)
     // A canvas that never laid out a pill (a graph, one that is locked from the start) has no place for the line: no state, no timer.
     if (mcpSelectionPillFrame.isEmpty())
         return;
@@ -787,6 +810,8 @@ void CanvasMcpLayer::paintPillAnswer(NVGcontext* nvg)
 {
     float const alpha = mcpPillAnswer.alpha(answerNowMs());
     if (alpha <= 0.0f || mcpSelectionPillFrame.isEmpty())
+        return;
+    if (mcpAfter.shown) // fork night A: the bubble beside his head says it; one voice
         return;
     // An open drawer or palette sits right under the pill: no chip on top of it.
     if (mcpSelectionPill && mcpSelectionPill->isVisible() && mcpPillDrawerMode != 0)

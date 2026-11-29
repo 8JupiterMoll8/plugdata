@@ -28,6 +28,8 @@
 #include "Mcp/McpPillAnswer.h"     // the newest AI chat line, shown briefly under the pill
 #include "Mcp/McpPillMotion.h"     // when the pill animator repaints, and the last repaint of its room
 #include "Mcp/McpWidgetFocus.h"    // the widget chip -> selection pill shortcut, and what Enter means on it
+#include "Mcp/McpTalkLine.h"       // fork night A: the talk line, the after-answer view, the engine marks
+#include "Mcp/McpPillDock.h"       // fork night A: the pill docked over a widget's talk line
 struct NVGcontext;
 
 class Canvas;
@@ -311,8 +313,50 @@ public:
         CanvasMcpLayer* canvas;
     };
     std::unique_ptr<PillAnswerTimer> mcpPillAnswerTimer;
-    void onChatLine(juce::String const& role, juce::String const& text);
+    void onChatLine(juce::String const& role, juce::String const& text, juce::String const& mark = {});
     void paintPillAnswer(NVGcontext* nvg);
+
+    // ── Fork night A (2026-11-29): the pill as a talk line, after the answer, the dock (CanvasMcpTalkLine.cpp, McpTalkLine.h) ──
+    // The talk line: the floating pill on Pd objects is drawn as the widget's talk line: + (opens the tools drawer), the subject chip
+    // ("lop~ 900:", "3 boxes:"), his last sentence while the field is empty (never an empty box), quick / deep, an Enter keycap; the
+    // words in a heavier face; a yellow ring while it listens to the keys.
+    juce::String mcpAlphiLastLine;     // his last `ai` sentence on the bridge (one line); kept, never fades
+    juce::String mcpTalkChip;          // the subject chip's label for the current selection ("" = none)
+    mcp::TalkLineLayout mcpTalkLayout; // the pill's parts, pill-local px (set in updateSelectionPill)
+    void layoutTalkLine(int pillW, SmallArray<Object*> const& selected);
+    void paintTalkLine(NVGcontext* nvg, juce::Rectangle<int> panel, bool deepLane);
+    // After the answer: a prompt sent from the pill arms it (the selection is the anchor); his next `ai` line shows his head beside the
+    // selection, a blue bubble of what the engine did (AnswerMarks) with a tick per line only where the server's word proves it, the
+    // yellow tab (keep / no / another / words), the old text struck through beside a changed box, and his new boxes dashed.
+    struct AfterAnswer {
+        bool waiting = false;              // a pill prompt was sent; the next ai line shows the view
+        bool shown = false;
+        std::int64_t sentMs = 0;
+        std::vector<struct _gobj*> anchors; // the selection of the prompt (compared only)
+        juce::String sentence;
+        mcp::TalkWork work;
+        std::vector<mcp::AnswerMark> marks; // checked against the live boxes when the line came
+        std::vector<mcp::BubbleRow> rows;
+        mcp::AfterAnswerGeo geo;            // as last drawn (canvas px): the tab's clicks
+        juce::Rectangle<int> drawn;         // everything it drew last (repaint + hit area)
+    } mcpAfter;
+    void onTalkChat(juce::String const& role, juce::String const& text, juce::String const& mark);
+    void armAfterAnswer(SmallArray<Object*> const& selected);
+    void closeAfterAnswer();
+    void refreshAfterAnswer();
+    void paintAfterAnswer(NVGcontext* nvg);
+    bool handleAfterAnswerClick(juce::Point<int> canvasPt);
+    bool isPointOverAfterAnswer(juce::Point<int> canvasPt) const;
+    Object* liveObjectOf(struct _gobj* box) const;
+    // The dock (McpPillDock.h; the hook `ai-ask focus <widget> <rev> <ptr> <x> <y> <w> <h> [subject <words>]`, widget-local unzoomed px):
+    // when the chip of a widget asked for it and the one selected box is that widget, the pill lies exactly over the widget's talk line.
+    // ONE line (no wrapping, no growth: the 2026-11-26 experiment's multi-line relayout is not taken), laid out when the pill opens and
+    // again only when the widget moved (the pill animator's tick; never from paint).
+    bool mcpPillDocked = false;
+    juce::String mcpPillSubject;
+    bool dockedPillTarget(SmallArray<Object*> const& selected, Object*& box, mcp::PillDock& dock) const;
+    juce::Rectangle<int> dockedPillFrame(Object const& box, mcp::PillDock const& dock) const;
+    void followDockedPill(); // the animator's tick: a moved widget takes the pill along (bounds set only when they changed)
     void repaintPillAnswer(); // the strip under the pill's last place, not the whole canvas
 
     struct SketchPoint {

@@ -19,6 +19,7 @@
 #include "Mcp/McpAudit.h"
 #include "Mcp/McpCeilingConsole.h"
 #include "Mcp/McpTabTokens.h"
+#include "Mcp/McpTalkLine.h" // fork night A: what the engine did for the AI (the after-answer marks)
 #include <map>
 #include <mutex>
 #include <optional>
@@ -306,6 +307,9 @@ public:
     McpSession session;
     // tempIds, serials and the identity version (P3.5: the only identity state).
     mcp::IdentityService identity;
+    // Fork night A (McpTalkLine.h): the boxes the AI's batch created or retyped / relabelled, with the text before and after. Written
+    // where the engine makes the change (batch phases, obj_relabel; Pd lock held), read by the canvas after the artist's pill prompt.
+    mcp::AnswerMarks answerMarks;
     // Declared before the bridge, so it outlives it.
     std::unique_ptr<McpGuiHost> guiHost;
     // Declared after the session, so it is destroyed first: its threads stop

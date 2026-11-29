@@ -189,6 +189,7 @@ void mcp::BatchJob::deletePhase(const std::string& canonStr)
             processor->getMcp()->journalId(cnv, pd.objectId.toStdString(), obj); // P4.4: back with an undo
             processor->getMcp()->identity.eraseId(cnv, pd.objectId.toStdString());
             processor->getMcp()->identity.eraseSerial(obj); // the object is deleted next: its other ids die with it
+            processor->getMcp()->answerMarks.forgetBox(obj); // fork night A: a deleted box wears no mark
             processor->getMcp()->identity.bumpVersion(cnv);
             toDelete.add(obj);
             deleted++;
@@ -215,6 +216,7 @@ void mcp::BatchJob::editPhase(const std::string& canonStr)
                 // lifetime ends in it). Only onto a box that was not on the canvas before (the new one, or the same).
                 // Review M1: only while still as the AI left it (an artist edit in place is never laundered by a retype).
                 bool const wasAi = processor->getMcp()->aiIntact(obj);
+                auto const textBefore = mcpAnswerBoxText(obj); // fork night A: the after-answer's "2400 was"
                 std::unordered_set<t_gobj*> before;
                 for (t_gobj* y = cnv->gl_list; y; y = y->g_next) before.insert(y);
                 // P4.4: Pd's text_setto registers this retype as UNDO_RECREATE itself.
@@ -248,6 +250,7 @@ void mcp::BatchJob::editPhase(const std::string& canonStr)
                             "class could not be created — object left as an error box (check the external/library)" });
                     } else {
                         edited++;
+                        processor->getMcp()->answerMarks.noteChanged(cnv, obj, newObj, textBefore, mcpAnswerBoxText(newObj), mcpAnswerNowMs());
                     }
                 }
             }
@@ -404,6 +407,7 @@ void mcp::BatchJob::createPhase(const std::string& canonStr)
                 if (bound == mcp::IdentityService::BindResult::Bound && preCreate.count(no.ptr) == 0) {
                     processor->getMcp()->identity.setOriginAi(no.ptr, McpHost::editStamp(no.ptr));
                     processor->getMcp()->noteAiGuiValue(no.ptr); // slice 3: a GUI's creation value is the AI's
+                    processor->getMcp()->answerMarks.noteNew(cnv, no.ptr, mcpAnswerBoxText(no.ptr), mcpAnswerNowMs()); // fork night A: "new, Alphi's"
                 }
 
                 // Auto-seed line~/vline~ init value (fork ignores creation args)

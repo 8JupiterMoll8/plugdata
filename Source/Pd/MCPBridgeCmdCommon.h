@@ -362,6 +362,25 @@ inline double mcpIoletX(int objX, int objW, int index, int count)
          + IOMIDDLE;
 }
 
+// Fork night A (McpTalkLine.h AnswerMarks): a box's text as the engine holds it now (te_binbuf), one plain line. Pd lock held.
+inline std::string mcpAnswerBoxText(t_gobj* g)
+{
+    auto* o = g ? pd_checkobject(&g->g_pd) : nullptr;
+    if (!o || !o->te_binbuf) return {};
+    char* text = nullptr;
+    int size = 0;
+    binbuf_gettext(o->te_binbuf, &text, &size);
+    std::string out = (text && size > 0) ? std::string(text, static_cast<std::size_t>(size)) : std::string();
+    if (text) freebytes(text, static_cast<std::size_t>(size));
+    return out;
+}
+
+// The clock of the after-answer marks: the same wall clock the canvas reads (juce::Time::currentTimeMillis).
+inline std::int64_t mcpAnswerNowMs()
+{
+    return juce::Time::currentTimeMillis();
+}
+
 // The layout verbs measure through this name; one definition for all of them.
 inline void getTrueObjectBounds(t_canvas* c, t_gobj* y, McpGuiHost::LiveBounds const* guiCanvas, int* x, int* yy, int* w, int* h)
 {

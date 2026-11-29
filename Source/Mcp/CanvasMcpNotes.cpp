@@ -387,6 +387,8 @@ bool CanvasMcpLayer::isPointOverNote(Point<int> canvasPt) const
         return true;
     if (!mcpAlphiTabUnder && mcpAlphiTabFrame.contains(canvasPt))
         return true;
+    if (isPointOverAfterAnswer(canvasPt)) // fork night A: his head, bubble and tab
+        return true;
     if (mcpSelectionPill && mcpSelectionPill->isVisible()) {
         auto const panel = mcpSelectionPillFrame.isEmpty() ? mcpSelectionPill->getBounds() : mcpSelectionPillFrame;
         if (panel.contains(canvasPt)) return true;
@@ -423,6 +425,9 @@ bool CanvasMcpLayer::handleNoteClick(Point<int> canvasPt)
         return true;
     // P12a.1: a click on Alphi switches flow mode on, the next one off (it steps aside while the pill covers it).
     if (handleAlphiClick(canvasPt))
+        return true;
+    // Fork night A: the after-answer tab (keep / no / another / words).
+    if (handleAfterAnswerClick(canvasPt))
         return true;
 
     if (mcpSelectionPill && mcpSelectionPill->isVisible()) {
@@ -599,13 +604,20 @@ bool CanvasMcpLayer::handleNoteClick(Point<int> canvasPt)
 
 
 
-            // The QUICK / DEEP chip (a little wider than it is drawn, so it is easy to hit)
-            if (pillLaneChipRect(panel).expanded(3, 6).contains(canvasPt)) {
-                togglePillLane();
+            // Fork night A, the talk line (McpTalkLine.h talkLineLayout): + opens the drawer, quick / deep flips the lane, Enter sends.
+            if (relX < static_cast<int>(mcp::kTalkPlusCx + mcp::kTalkPlusR + 4.0f)) {
+                showPillToolsMenu();
                 return true;
             }
-            // Right ~32px: ↵ Submit button
-            if (relX >= panel.getWidth() - 32) {
+            {
+                int const laneX = panel.getX() + static_cast<int>(mcpTalkLayout.laneX);
+                juce::Rectangle<int> const lane(laneX, panel.getCentreY() - 8, pillLaneChipW - 6, 16);
+                if (lane.expanded(3, 6).contains(canvasPt)) {
+                    togglePillLane();
+                    return true;
+                }
+            }
+            if (relX >= static_cast<int>(mcpTalkLayout.enterX)) {
                 submitSelectionPill(false);
                 return true;
             }

@@ -32,7 +32,7 @@ CanvasMcpLayer::CanvasMcpLayer(Canvas& c)
     // The pill's answer line reads the bridge's chat lines after the sidebar (one more reader, keyed by this layer).
     if (canvas.pd) {
         if (auto* bridge = canvas.pd->getMcp()->getMCPBridge())
-            bridge->addChatListener(this, [this](juce::String const& role, juce::String const& text) { onChatLine(role, text); });
+            bridge->addChatListener(this, [this](juce::String const& role, juce::String const& text, juce::String const& mark) { onChatLine(role, text, mark); });
     }
 }
 
@@ -375,9 +375,16 @@ void CanvasMcpLayer::paintOverObjects(NVGcontext* nvg)
             NVGScopedState scopedPanel(nvg);
             nanovg::nvgTranslate(nvg, static_cast<float>(panel.getX()), static_cast<float>(panel.getY()));
             bool const paper = !mcpPillSketchMode;
-            if (paper)
-                nanovg::nvgDrawRoundedRect(nvg, 0, 0, w, h, mcpai::colour(mcp::aiCream), mcpai::colour(mcp::aiInk), mcp::aiRadius);
-            else
+            if (paper) {
+                // Fork night A: the talk line (CanvasMcpTalkLine.cpp): + | chip | his sentence or her words | quick/deep | Enter.
+                bool deepLaneNow = false;
+                if (canvas.pd)
+                    if (auto* laneBridge = canvas.pd->getMcp()->getMCPBridge())
+                        deepLaneNow = laneBridge->isPillDeepLane();
+                NVGScopedState scopedTalk(nvg);
+                nanovg::nvgTranslate(nvg, -static_cast<float>(panel.getX()), -static_cast<float>(panel.getY()));
+                paintTalkLine(nvg, panel, deepLaneNow);
+            } else
                 nanovg::nvgDrawRoundedRect(nvg, 0, 0, w, h, nanovg::nvgRGBA(24, 26, 30, 250), nanovg::nvgRGBA(55, 60, 72, 220), 8.0f);
 
             // Audio-reactive border glow while recording voice / beatbox (red = recording)
@@ -744,7 +751,7 @@ void CanvasMcpLayer::paintOverObjects(NVGcontext* nvg)
                     nanovg::nvgStrokeWidth(nvg, 1.4f);
                     nanovg::nvgStroke(nvg);
                 }
-            } else {
+            } else if (false) { // fork night A: the talk line (paintTalkLine) draws the object pill's parts
             // Left: the half circle, "asking / your turn" (the same mark as an AI question on the canvas)
             mcpai::drawGlyph(nvg, mcp::AiTag::Ask, 15.0f, h * 0.5f);
 
@@ -808,7 +815,7 @@ void CanvasMcpLayer::paintOverObjects(NVGcontext* nvg)
             bool const caretBlink = ((juce::Time::getMillisecondCounter() / 530) % 2) == 0;
             if (caretBlink) {
                 NVGScopedState scopedCaret(nvg);
-                float const caretX = panel.getX() + (mcpPillSketchMode ? 96.0f : 38.0f);
+                float const caretX = panel.getX() + (mcpPillSketchMode ? 96.0f : mcpTalkLayout.textX + 2.0f);
                 float const caretY = panel.getY() + panel.getHeight() * 0.5f;
                 nanovg::nvgBeginPath(nvg);
                 nanovg::nvgMoveTo(nvg, caretX, caretY - 7.0f);
@@ -838,11 +845,9 @@ void CanvasMcpLayer::paintOverObjects(NVGcontext* nvg)
             } else if (mcpActiveLens.isNotEmpty()) {
                 hint = "[" + mcpActiveLens.toUpperCase() + "] Ask AI on selection...";
                 nanovg::nvgFillColor(nvg, mcpai::colour(mcp::aiGrey, mcpSelectionPill->hasKeyboardFocus(true) ? 0.6f : 1.0f));
-            } else {
-                hint = "Ask AI on selection... (Enter to mutate, Esc to cancel)";
-                nanovg::nvgFillColor(nvg, mcpai::colour(mcp::aiGrey, mcpSelectionPill->hasKeyboardFocus(true) ? 0.6f : 1.0f));
-            }
-            mcpnvg::nvgText(nvg, panel.getX() + (mcpPillSketchMode ? 96.0f : 38.0f), panel.getY() + panel.getHeight() * 0.5f, hint.toRawUTF8(), nullptr);
+            } // else: the talk line shows his last sentence (paintTalkLine), never an empty box
+            if (hint.isNotEmpty())
+                mcpnvg::nvgText(nvg, panel.getX() + (mcpPillSketchMode ? 96.0f : mcpTalkLayout.textX + 2.0f), panel.getY() + panel.getHeight() * 0.5f, hint.toRawUTF8(), nullptr);
         }
 
         {
@@ -1006,6 +1011,8 @@ void CanvasMcpLayer::paintOverObjects(NVGcontext* nvg)
 
     // The AI's newest chat line, one short line under the pill's place (CanvasMcpPill.cpp, McpPillAnswer.h).
     paintPillAnswer(nvg);
+    // Fork night A: after his answer on Pd objects: his head beside the selection, the bubble, the tab, the marks (CanvasMcpTalkLine.cpp).
+    paintAfterAnswer(nvg);
 
     // Big Alphi 1a0: Alphi's corner first (no box, chip stack, pill or drawer under it), so the chips are laid out
     // around the corner it takes (CanvasMcpFlow.cpp, McpAlphiDock.h).
