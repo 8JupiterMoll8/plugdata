@@ -579,6 +579,10 @@ void CanvasMcpLayer::paintAfterAnswer(NVGcontext* nvg)
     for (std::size_t i = 0; i < mcpAfter.marks.size() && i < mcpAfter.markObjs.size(); ++i) {
         auto const& m = mcpAfter.marks[i];
         auto* o = mcpAfter.markObjs[i].getComponent();
+        if (!o) { // plugdata recreated the box's component (a message box after its first layout): find it again, once
+            o = liveObjectOf(m.box);
+            mcpAfter.markObjs[i] = o;
+        }
         if (!o)
             continue;
         auto const b = o->getBounds().reduced(Object::margin).toFloat();
@@ -609,9 +613,29 @@ void CanvasMcpLayer::paintAfterAnswer(NVGcontext* nvg)
     }
 
     auto const& rows = mcpAfter.rows;
-    auto const geo = mcp::afterAnswerGeometry({ static_cast<float>(anchor.getX()), static_cast<float>(anchor.getY()),
-                                                  static_cast<float>(anchor.getWidth()), static_cast<float>(anchor.getHeight()) },
-        mcpAfter.bubbleW, rows.size());
+    // his head goes right of the boxes AND of the marks' words, and never over a box: the boxes are scanned only when the anchor moved
+    auto const reach = drawn.isEmpty() ? anchor : anchor.getUnion(drawn.withY(anchor.getY()).withHeight(anchor.getHeight()));
+    auto geoAt = [&](float dx) {
+        return mcp::afterAnswerGeometry({ static_cast<float>(reach.getX()), static_cast<float>(reach.getY()),
+                                            static_cast<float>(reach.getWidth()) + dx, static_cast<float>(reach.getHeight()) },
+            mcpAfter.bubbleW, rows.size());
+    };
+    if (reach != mcpAfter.placedFor) {
+        mcpAfter.placedFor = reach;
+        mcpAfter.placedDx = 0.0f;
+        for (int tries = 0; tries < 8; ++tries) {
+            auto const g = geoAt(mcpAfter.placedDx);
+            auto const group = toInt(g.bubble).getUnion(toInt(g.head)).getUnion(toInt(g.tab)).expanded(6);
+            int right = -1;
+            for (auto* ob : canvas.objects)
+                if (ob && ob->getBounds().reduced(Object::margin).intersects(group))
+                    right = std::max(right, ob->getBounds().reduced(Object::margin).getRight());
+            if (right < 0)
+                break;
+            mcpAfter.placedDx += static_cast<float>(right - group.getX()) + 12.0f; // step right past the box it would cover
+        }
+    }
+    auto const geo = geoAt(mcpAfter.placedDx);
     mcpAfter.geo = geo;
 
     // bubble: BLUE, r10, the tail pointing down at his antenna

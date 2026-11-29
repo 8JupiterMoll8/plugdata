@@ -341,6 +341,8 @@ public:
         std::vector<mcp::BubbleRow> rows;
         std::vector<juce::String> rowText;  // the rows as drawn (fitted once, not per frame)
         float bubbleW = 0.0f;
+        juce::Rectangle<int> placedFor;     // the anchor the head's place was found for (boxes are scanned only when it changes)
+        float placedDx = 0.0f;              // how far right of the anchor the head goes so it covers no box
         mcp::AfterAnswerGeo geo;            // as last drawn (canvas px): the tab's clicks
         juce::Rectangle<int> drawn;         // everything it drew last (repaint + hit area)
     } mcpAfter;
