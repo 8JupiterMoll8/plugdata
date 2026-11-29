@@ -811,7 +811,7 @@ void CanvasMcpLayer::paintOverObjects(NVGcontext* nvg)
         bool const paperOn = !mcpPillSketchMode;
         // Ambient blinking caret when unfocused & empty to clearly signal interactive input affordance
         if (mcpSelectionPill && !mcpSelectionPill->hasKeyboardFocus(true) && mcpSelectionPill->getText().isEmpty()
-            && !(mcpPillSketchMode && mcpCompletedStrokes.empty())) {
+            && !(mcpPillSketchMode && mcpCompletedStrokes.empty()) && (mcpPillSketchMode || mcpAlphiLastLine.isEmpty())) { // fork night A: no caret on his sentence
             bool const caretBlink = ((juce::Time::getMillisecondCounter() / 530) % 2) == 0;
             if (caretBlink) {
                 NVGScopedState scopedCaret(nvg);

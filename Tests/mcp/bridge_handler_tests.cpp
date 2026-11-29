@@ -5243,6 +5243,37 @@ void runFlowProvenanceCases(Harness& h, PluginProcessor& processor)
         auto rl = h.call("/pd/obj_relabel", { "pd-fl_sub", cr, "fl_m2", "hello there" }, ("/pd/obj_relabel/reply/" + cr).toStdString());
         CHECK(rl.has_value() && rl->num(0) == 1);
         CHECK(why("pd-fl_sub", "fl_m2") == "ai_own");
+        // Fork night A (McpTalkLine.h AnswerMarks): the engine records what the AI did. A box the batch made is "new" and stays new
+        // through the AI's relabel (its text follows); an artist's box the AI retypes is "changed", with its text before and after.
+        {
+            auto markOf = [&](char const* id) {
+                std::optional<mcp::AnswerMark> found;
+                host->pdWait([&] {
+                    t_canvas* cv = sub();
+                    auto* g = host->identity.resolve(cv, id);
+                    for (auto const& m : host->answerMarks.since(cv, 0))
+                        if (g && m.box == g) found = m;
+                }, 3000);
+                return found;
+            };
+            auto const m2 = markOf("fl_m2");
+            CHECK(m2.has_value() && m2->kind == mcp::AnswerMarkKind::New && m2->after == "hello there");
+            host->pdWait([&] {
+                t_canvas* cv = sub();
+                t_atom at[4];
+                SETFLOAT(at, 400);
+                SETFLOAT(at + 1, 300);
+                SETSYMBOL(at + 2, gensym("lop~"));
+                SETFLOAT(at + 3, 2400);
+                pd_typedmess(&cv->gl_pd, gensym("obj"), 4, at); // the artist's box
+                host->identity.bind(cv, "fl_hand_lop", pd::Interface::getNewest(cv));
+            }, 3000);
+            CHECK(!markOf("fl_hand_lop").has_value()); // her own box: no mark
+            auto const ce = next("fb");
+            CHECK(batch({ "pd-fl_sub", ce, 0, 0, 1, 0, 0, "fl_hand_lop", "lop~", 1, "900", 0, 5, 10, 0 }, ce));
+            auto const lop = markOf("fl_hand_lop");
+            CHECK(lop.has_value() && lop->kind == mcp::AnswerMarkKind::Changed && lop->before == "lop~ 2400" && lop->after == "lop~ 900");
+        }
         // (3) played values: the AI number box, a slider's value, an atom box the artist types into
         juce::String gatomId;
         host->pdWait([&] {

@@ -49,10 +49,19 @@ void marksRecordWhatTheEngineDid()
     CHECK(all[0].kind == AnswerMarkKind::New && all[0].box == &b1b && all[0].after == "freeverb~ 0.8");
     m.forgetBox(&b1b);
     CHECK(m.since(&cA, 0).size() == 1);
+    // a new answer on canvas A: A's marks go, B's stay; a box made before it and changed after it is "changed"
+    int b4 = 14;
+    m.noteNew(&cB, &b4, "osc~", 150);
+    m.noteNew(&cA, &b3, "lop~ 2400", 150);
+    m.startAnswer(&cA);
+    CHECK(m.since(&cA, 0).empty() && m.since(&cB, 0).size() == 1);
+    m.noteChanged(&cA, &b3, &b3, "lop~ 2400", "lop~ 900", 160);
+    all = m.since(&cA, 0);
+    CHECK(all.size() == 1 && all[0].kind == AnswerMarkKind::Changed && all[0].before == "lop~ 2400");
     // null pointers are ignored
     m.noteNew(nullptr, &b1, "x", 1);
     m.noteNew(&cA, nullptr, "x", 1);
-    CHECK(m.size() == 1);
+    CHECK(m.size() == 2); // A: the lop~ change, B: osc~
 }
 
 void marksAreBoundedAndCleaned()

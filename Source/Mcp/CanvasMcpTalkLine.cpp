@@ -229,6 +229,11 @@ void CanvasMcpLayer::armAfterAnswer(SmallArray<Object*> const& selected)
     mcpAfter = {};
     mcpAfter.waiting = true;
     mcpAfter.sentMs = talkNowMs();
+    if (canvas.pd) {
+        auto patchPtr = canvas.patch.getPointer();
+        if (t_canvas* cnv = patchPtr ? patchPtr.get() : nullptr)
+            canvas.pd->getMcp()->answerMarks.startAnswer(cnv); // what he did before this prompt is not this answer's
+    }
     for (auto* o : selected)
         if (o && o->getPointer()) mcpAfter.anchors.push_back(o->getPointer());
 }

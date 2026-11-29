@@ -116,6 +116,14 @@ public:
         push({ canvas, newBox, AnswerMarkKind::Changed, b, a, ms });
     }
 
+    // A new answer starts on `canvas` (the artist sent a prompt from its pill): what the AI did before is not this answer's (a box he
+    // made earlier and changes now is "changed", not "new").
+    void startAnswer(void const* canvas)
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        marks_.erase(std::remove_if(marks_.begin(), marks_.end(), [canvas](AnswerMark const& e) { return e.canvas == canvas; }), marks_.end());
+    }
+
     // The box is gone (deleted by the AI): its mark goes too.
     void forgetBox(void const* box)
     {
