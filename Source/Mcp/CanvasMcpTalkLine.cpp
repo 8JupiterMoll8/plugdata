@@ -36,6 +36,14 @@ constexpr char const* kBold = "Inter-Bold";
 constexpr char const* kSemi = "Inter-SemiBold";
 constexpr float kBubbleTextPx = 11.5f;
 
+// His last sentence is one for the whole app (the bridge's chat reaches every canvas layer, and a tab opened later must show it too).
+// Message thread only.
+juce::String& sharedLastLine()
+{
+    static juce::String line;
+    return line;
+}
+
 float textWidthOf(char const* face, float size, juce::String const& s)
 {
     mcpnvg::TextState ts;
@@ -197,12 +205,25 @@ juce::Rectangle<int> toInt(mcp::TalkRect r)
 
 void CanvasMcpLayer::onTalkChat(juce::String const& role, juce::String const& text, juce::String const& mark)
 {
+    // The artist's prompt as the server echoes it (`/chat/msg user`, from the pill, the sidebar or Claude Code's thread): on the canvas
+    // she is looking at, with boxes selected, his answer will be shown beside them. A pill prompt armed already (a moment ago): kept.
+    if (role == "user") {
+        auto const now = mcp::answerNowMs();
+        bool const armedJustNow = mcpAfter.waiting && !mcpAfter.shown && now - mcpAfter.sentMs < 5000;
+        if (!armedJustNow && canvas.isShowing()) {
+            auto const selected = canvas.getSelectionOfType<Object>();
+            if (!selected.empty())
+                armAfterAnswer(selected);
+        }
+        return;
+    }
     if (role != "ai")
         return; // `waiting`, `detail`, `thought`, `user`: not his sentence (the sidebar keeps them all)
     auto const line = juce::String::fromUTF8(mcp::PillAnswer::oneLine(text.toStdString(), mcp::PillAnswer::maxCodePoints).c_str());
     if (line.isEmpty())
         return;
     mcpAlphiLastLine = line;
+    sharedLastLine() = line;
     if (mcpSelectionPill && mcpSelectionPill->isVisible())
         repaintCanvasView(); // the talk line shows it while the field is empty
     auto const now = mcp::answerNowMs();
@@ -393,6 +414,7 @@ bool CanvasMcpLayer::handleAfterAnswerClick(juce::Point<int> canvasPt)
 
 void CanvasMcpLayer::layoutTalkLine(int pillW, SmallArray<Object*> const& selected)
 {
+    mcpAlphiLastLine = sharedLastLine(); // a line that came while this canvas had no pill, or before this tab existed
     if (mcpPillDocked) {
         mcpTalkChip = mcpPillSubject; // the widget's own subject ("9 notes:"), shown, never sent
     } else {

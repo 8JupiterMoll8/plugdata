@@ -145,6 +145,10 @@ void CanvasMcpLayer::updateSelectionPill()
             // Position purely in CANVAS content coords (same space as obj->getBounds()).
             pillX = bounds.getCentreX() - pillW / 2;
             pillY = bounds.getBottom() + 10;
+            if (canvas.viewport) { // fork night A: the wider line stays inside the visible canvas (her chip never hides off the left edge)
+                auto const view = canvas.viewport->getViewArea().toNearestInt();
+                pillX = std::max(view.getX() + 8, std::min(pillX, view.getRight() - pillW - 8));
+            }
             mcpPillSubject = {};
         }
         layoutTalkLine(pillW, selectedObjects);
