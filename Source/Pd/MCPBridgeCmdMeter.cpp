@@ -460,11 +460,12 @@ void MCPBridge::meterRead(const juce::String& meterAction, const juce::OSCMessag
     }
     // Fork night B (capability measure_tag): `/meter/read <corrId> <gen> tag <canvas> <tempId>` (the tail also after <corrId>
     // alone) puts the measurement's own tag on the box that fired, from this window's numbers (McpTagBook.h measuredTag: the
-    // master out's peak, "not measured" when no audio block ran). Arg 22: 1 = the tag was posted, 0 = the canvas or box is
-    // unknown; absent when no tag was asked.
-    for (int i = 1; i + 2 < msg.size() && i <= 2; ++i) {
+    // master out's peak, "not measured" when no audio block ran). Arg 22: 1 = the tag was posted for a box that is there now,
+    // 0 = the canvas or box is unknown, or the tail is short (review L: "tag" without canvas and tempId); absent when no tag
+    // was asked.
+    for (int i = 1; i < msg.size() && i <= 2; ++i) {
         if (!msg[i].isString() || msg[i].getString() != "tag") continue;
-        bool const posted = placeMeasuredTag(getArgString(msg[i + 1]), getArgString(msg[i + 2]), blocksElapsed > 0, peakDb);
+        bool const posted = i + 2 < msg.size() && placeMeasuredTag(getArgString(msg[i + 1]), getArgString(msg[i + 2]), blocksElapsed > 0, peakDb);
         rep.addArgument(static_cast<int32>(posted ? 1 : 0));
         break;
     }

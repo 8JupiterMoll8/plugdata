@@ -650,9 +650,9 @@ bool CanvasMcpLayer::handleNoteClick(Point<int> canvasPt)
         if (closeZone.contains(pt)) {
             if (mcpNoteEditor) mcpNoteEditor->setVisible(false);
             mcpNoteEditIndex = -1;
-            canvas.pd->getMcp()->session.editMcpAnnotations(overlayKey(), [i](std::vector<McpSession::McpAnnotation>& notes) {
-                if (i < static_cast<int>(notes.size()))
-                    notes.erase(notes.begin() + i);
+            canvas.pd->getMcp()->session.editMcpAnnotations(overlayKey(), [uid = a.uid](std::vector<McpSession::McpAnnotation>& notes) {
+                if (int const at = McpSession::McpAnnotation::indexOfUid(notes, uid); at >= 0) // review H1: the tag she crossed, wherever it is now
+                    notes.erase(notes.begin() + at);
             });
             repaintCanvasView();
             return true;
@@ -698,7 +698,7 @@ bool CanvasMcpLayer::handleNoteClick(Point<int> canvasPt)
                             mcpNoteEditor->setColour(juce::CaretComponent::caretColourId, juce::Colours::white);
                             canvas.addAndMakeVisible(*mcpNoteEditor);
                         }
-                        mcpNoteEditIndex = i;
+                        beginNoteEdit(i); // review H1: remembers the note's uid too
                         mcpNoteOpenedAt = juce::Time::getMillisecondCounter();
                         mcpNoteEditor->onReturnKey = [this, targetId = a.targetId, targetIds = a.targetIds] {
                             if (mcpNoteEditor && canvas.pd) {

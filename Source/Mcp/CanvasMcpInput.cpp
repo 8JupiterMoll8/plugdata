@@ -125,9 +125,9 @@ bool CanvasMcpLayer::mouseDownOnGlass(MouseEvent const& e)
                                     juce::String txt = mcpNoteEditor ? mcpNoteEditor->getText().trim() : juce::String();
                                     juce::String targetId;
                                     if (canvas.pd) {
-                                        int const editIndex = mcpNoteEditIndex;
-                                        canvas.pd->getMcp()->session.editMcpAnnotations(overlayKey(), [editIndex, &txt, &targetId](std::vector<McpSession::McpAnnotation>& notes) {
-                                            if (editIndex < static_cast<int>(notes.size())) {
+                                        auto const editUid = mcpNoteEditUid; // review H1: the note by who it is, not its place
+                                        canvas.pd->getMcp()->session.editMcpAnnotations(overlayKey(), [editUid, &txt, &targetId](std::vector<McpSession::McpAnnotation>& notes) {
+                                            if (int const editIndex = McpSession::McpAnnotation::indexOfUid(notes, editUid); editIndex >= 0) {
                                                 auto& ann = notes[static_cast<size_t>(editIndex)];
                                                 ann.text = txt;
                                                 ann.kind = "artist"; // it's the artist's note now
@@ -154,10 +154,10 @@ bool CanvasMcpLayer::mouseDownOnGlass(MouseEvent const& e)
                                 // (the note is GPU-drawn, so it updates reliably every keystroke).
                                 mcpNoteEditor->onTextChange = [this] {
                                     if (mcpNoteEditor && canvas.pd && mcpNoteEditIndex >= 0) {
-                                        int const editIndex = mcpNoteEditIndex;
+                                        auto const editUid = mcpNoteEditUid; // review H1: the note by who it is, not its place
                                         auto const typed = mcpNoteEditor->getText();
-                                        canvas.pd->getMcp()->session.editMcpAnnotations(overlayKey(), [editIndex, &typed](std::vector<McpSession::McpAnnotation>& notes) {
-                                            if (editIndex < static_cast<int>(notes.size()))
+                                        canvas.pd->getMcp()->session.editMcpAnnotations(overlayKey(), [editUid, &typed](std::vector<McpSession::McpAnnotation>& notes) {
+                                            if (int const editIndex = McpSession::McpAnnotation::indexOfUid(notes, editUid); editIndex >= 0)
                                                 notes[static_cast<size_t>(editIndex)].text = typed;
                                         });
                                     }
@@ -175,7 +175,7 @@ bool CanvasMcpLayer::mouseDownOnGlass(MouseEvent const& e)
                                 mcpNoteEditor->setColour(juce::CaretComponent::caretColourId, juce::Colours::white);
                                 canvas.addAndMakeVisible(*mcpNoteEditor);
                             }
-                            mcpNoteEditIndex = i;
+                            beginNoteEdit(i); // review H1: remembers the note's uid too
                             mcpNoteOpenedAt = juce::Time::getMillisecondCounter(); // arm the grace period
                             // Place the editor ABOVE the note so the note (and its "x") stay clickable.
                             mcpNoteEditor->setBounds(juce::roundToInt(canvas.canvasOrigin.x + a.x - 6.0f),

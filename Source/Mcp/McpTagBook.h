@@ -169,13 +169,14 @@ struct MeasuredTag {
     std::string kind; // fact (measured in this window) | guess (the window never ran: no number)
 };
 
-/** The words a meter read puts on the box that fired: only what was measured (the master out's peak in the window). */
+/** The words a meter read puts on the box that fired: only what was measured, and said as what it is (the MASTER's peak in the
+ *  window, which also holds whatever else played; review L: never "this box is -12 dB"). */
 inline MeasuredTag measuredTag(bool windowRan, float peakDb)
 {
     if (!windowRan || !std::isfinite(peakDb)) return { "fired: not measured", "guess" };
-    if (peakDb <= kSilentDb) return { "fired: out silent", "fact" };
+    if (peakDb <= kSilentDb) return { "fired: master silent", "fact" };
     auto const db = static_cast<long>(std::lround(peakDb));
-    std::string text = "fired: out " + std::to_string(db) + " dB";
+    std::string text = "fired: master " + std::to_string(db) + " dB";
     if (peakDb <= kAudibleDb) text += ", under -60";
     return { text, "fact" };
 }

@@ -149,6 +149,15 @@ void CanvasMcpLayer::createTextNoteAt(Point<int> canvasPos)
     openNoteEditorForIndex(static_cast<int>(canvas.pd->getMcp()->session.getMcpAnnotationCount(overlayKey())) - 1);
 }
 
+void CanvasMcpLayer::beginNoteEdit(int index)
+{
+    mcpNoteEditIndex = index;
+    mcpNoteEditUid = 0;
+    if (!canvas.pd || index < 0) return;
+    auto const anns = canvas.pd->getMcp()->session.getMcpAnnotations(overlayKey());
+    if (index < static_cast<int>(anns.size())) mcpNoteEditUid = anns[static_cast<size_t>(index)].uid;
+}
+
 void CanvasMcpLayer::openNoteEditorForIndex(int index)
 {
     if (!canvas.pd) return;
@@ -167,9 +176,9 @@ void CanvasMcpLayer::openNoteEditorForIndex(int index)
             if (mcpNoteEditIndex < 0) return;
             auto const txt = mcpNoteEditor ? mcpNoteEditor->getText().trim() : juce::String();
             if (canvas.pd) {
-                int const editIndex = mcpNoteEditIndex;
-                canvas.pd->getMcp()->session.editMcpAnnotations(overlayKey(), [editIndex, &txt](std::vector<McpSession::McpAnnotation>& notes) {
-                    if (editIndex < static_cast<int>(notes.size())) {
+                auto const editUid = mcpNoteEditUid; // review H1: the note by who it is, not its place
+                canvas.pd->getMcp()->session.editMcpAnnotations(overlayKey(), [editUid, &txt](std::vector<McpSession::McpAnnotation>& notes) {
+                    if (int const editIndex = McpSession::McpAnnotation::indexOfUid(notes, editUid); editIndex >= 0) {
                         if (txt.isEmpty()) {
                             notes.erase(notes.begin() + editIndex);
                         } else {
@@ -193,10 +202,10 @@ void CanvasMcpLayer::openNoteEditorForIndex(int index)
         // Live feedback: write the field's text onto the note as you type.
         mcpNoteEditor->onTextChange = [this] {
             if (mcpNoteEditor && canvas.pd && mcpNoteEditIndex >= 0) {
-                int const editIndex = mcpNoteEditIndex;
+                auto const editUid = mcpNoteEditUid; // review H1: the note by who it is, not its place
                 auto const typed = mcpNoteEditor->getText();
-                canvas.pd->getMcp()->session.editMcpAnnotations(overlayKey(), [editIndex, &typed](std::vector<McpSession::McpAnnotation>& notes) {
-                    if (editIndex < static_cast<int>(notes.size()))
+                canvas.pd->getMcp()->session.editMcpAnnotations(overlayKey(), [editUid, &typed](std::vector<McpSession::McpAnnotation>& notes) {
+                    if (int const editIndex = McpSession::McpAnnotation::indexOfUid(notes, editUid); editIndex >= 0)
                         notes[static_cast<size_t>(editIndex)].text = typed;
                 });
             }
@@ -215,7 +224,7 @@ void CanvasMcpLayer::openNoteEditorForIndex(int index)
         mcpNoteEditor->addKeyListener(mcpSlotPasteKeys.get());
     }
 
-    mcpNoteEditIndex = index;
+    beginNoteEdit(index); // review H1: remembers the note's uid too
     mcpNoteOpenedAt = juce::Time::getMillisecondCounter();
     mcpNoteEditor->setBounds(juce::roundToInt(canvas.canvasOrigin.x + ann.x - 6.0f),
                              juce::roundToInt(canvas.canvasOrigin.y + ann.y - 26.0f),

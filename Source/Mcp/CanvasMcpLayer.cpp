@@ -1259,7 +1259,7 @@ bool CanvasMcpLayer::decorateObject(NVGcontext* nvg, Object& object, juce::Recta
         float const cx = static_cast<float>(b.getRight());
         float const cy = static_cast<float>(b.getY());
         NVGScopedState scopedAIState(nvg);
-        if (mcpCalm) nanovg::nvgGlobalAlpha(nvg, mcp::tags::kCalmAlpha); // fork night B: calm
+        if (mcpCalm && aiState != 3) nanovg::nvgGlobalAlpha(nvg, mcp::tags::kCalmAlpha); // fork night B: calm (a "wrong" mark stays whole)
         if (aiState == 1) {
             nanovg::nvgBeginPath(nvg);
             nanovg::nvgCircle(nvg, cx, cy, 3.0f);
@@ -1992,13 +1992,16 @@ void CanvasMcpLayer::updateOverlays(int const overlayState)
 
 void CanvasMcpLayer::armTagAgeTimer(std::optional<double> nextAtS, double nowS)
 {
+    // review M2: touch the timer only when the moment changed (a paint at 60 Hz must not restart it each frame)
     if (!nextAtS) {
-        if (mcpTagAgeTimer) mcpTagAgeTimer->stopTimer();
+        if (mcpTagAgeTimer && mcpTagAgeTimer->isTimerRunning()) mcpTagAgeTimer->stopTimer();
         return;
     }
     if (!mcpTagAgeTimer) mcpTagAgeTimer = std::make_unique<TagAgeTimer>(this);
+    if (mcpTagAgeTimer->isTimerRunning() && mcpTagAgeArmedAt == *nextAtS) return;
+    mcpTagAgeArmedAt = *nextAtS;
     int const ms = static_cast<int>(std::clamp((*nextAtS - nowS) * 1000.0 + 20.0, 20.0, 3600.0 * 1000.0));
-    mcpTagAgeTimer->startTimer(ms); // a later paint re-arms it to the then-next moment; a one-shot either way
+    mcpTagAgeTimer->startTimer(ms); // one-shot: the callback stops it and repaints; that paint arms the then-next moment
 }
 
 void CanvasMcpLayer::TagAgeTimer::timerCallback()
@@ -2013,9 +2016,11 @@ NVGcolor CanvasMcpLayer::aiCordColour(Connection const* c, NVGcolor normal) cons
         return normal; // a cord she holds or points at keeps PlugData's own colour
     auto const* out = c->outlet.get();
     auto const* obj = out ? out->getObject() : nullptr;
-    if (!obj || !mcp::isAiIolet(std::string_view(obj->getType(false).data()), out->getIndex(), obj->numOutputs))
+    if (!obj || out->getIndex() + 1 != obj->numOutputs) // the cheap test first: only an object's last outlet can be an AI out
         return normal;
-    bool const dark = getThemeColours(canvas).canvasBackgroundColour.getBrightness() < 0.5f;
+    if (!mcp::isAiIolet(std::string_view(obj->getType(false).data()), out->getIndex(), obj->numOutputs))
+        return normal;
+    bool const dark = mcp::canvasIsDark(getThemeColours(canvas).canvasBackgroundColour.getBrightness());
     auto blue = mcpai::colour(mcp::aiCordBlue(dark));
     blue.a = normal.a; // a faded cord (the spotlight) stays faded
     return blue;
@@ -2027,8 +2032,10 @@ NVGcolor CanvasMcpLayer::aiPortColour(Iolet const* iolet, NVGcolor normal) const
     if (!obj)
         return normal;
     int const count = iolet->isInlet() ? obj->numInputs : obj->numOutputs;
+    if (iolet->getIndex() + 1 != count) // the cheap test first
+        return normal;
     if (!mcp::isAiIolet(std::string_view(obj->getType(false).data()), iolet->getIndex(), count))
         return normal;
-    bool const dark = getThemeColours(canvas).canvasBackgroundColour.getBrightness() < 0.5f;
+    bool const dark = mcp::canvasIsDark(getThemeColours(canvas).canvasBackgroundColour.getBrightness());
     return mcpai::colour(mcp::aiCordBlue(dark));
 }

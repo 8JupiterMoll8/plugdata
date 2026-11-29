@@ -295,7 +295,8 @@ void MCPBridge::pdAiAnnotate(const juce::String& action, const juce::OSCMessage&
 
     postMessage([proc = processor, cnv, canvasName, correlationId, bridge = this, parsed, mode]() {
         if (mcpCanvasGone(cnv)) { bridge->sendReply("/pd/ai_annotate/reply/" + correlationId, 0.0f); return; } // P3.4 S4: closed since the handler ran
-        // P3.4 S11 (TSan): the Pd lock before the overlay lock, the order the GUI's sync and paint use.
+        // P3.4 S11 (TSan): the two locks are never nested here: the overlay lists are copied before the Pd lock is taken, and the
+        // edit is applied under the overlay lock after it is released (the GUI's order is Pd lock, then overlay lock).
         // 2026-11-22: tags belong to THIS canvas (keyed by `cnv`); built locally (the placement below avoids the earlier tags of
         // this call, the tags that stay on the canvas and the canvas's regions), then applied under the overlay lock.
         auto& session = proc->getMcp()->session;
@@ -318,7 +319,11 @@ void MCPBridge::pdAiAnnotate(const juce::String& action, const juce::OSCMessage&
                 if (keyed && a.isArtist()) a.kind = "info"; // never in her hand
                 a.t = juce::Time::getMillisecondCounterHiRes() * 0.001;
                 a.mergeKey = o->getProperty("key").toString().substring(0, 128);
-                a.greyAfterS = mcp::tags::greyAfterFromMs(o->hasProperty("greyAfterMs") ? static_cast<double>(o->getProperty("greyAfterMs")) : -1.0);
+                {
+                    // review M5: only a number counts; null, text or nothing = the default (never "never grey" by accident)
+                    auto const g = o->getProperty("greyAfterMs");
+                    a.greyAfterS = mcp::tags::greyAfterFromMs(g.isDouble() || g.isInt() || g.isInt64() ? static_cast<double>(g) : -1.0);
+                }
                 auto target = o->getProperty("target").toString();
                 if (a.text.isEmpty()) {
                     // merge: an item without words takes the AI tags of its key away (its box may be gone already)
@@ -331,14 +336,17 @@ void MCPBridge::pdAiAnnotate(const juce::String& action, const juce::OSCMessage&
                     t_gobj* g = proc->getMcp()->resolveStableId(canvasName, target);
                     if (!g) continue;
                     a.targetId = target;
-                    std::vector<McpSession::McpAnnotation> others = staying;
-                    others.insert(others.end(), built.begin(), built.end());
-                    a = placeTagNear(cnv, g, std::move(a), others, canvasRegions);
+                    // review M1: the AI tag this item replaces is not in its successor's way (else the tag jumps sides each update)
+                    auto const key = a.keyForMerge();
+                    if (mode == mcp::tags::AnnotateMode::Merge && key.isNotEmpty())
+                        staying.erase(std::remove_if(staying.begin(), staying.end(), [&](auto const& n) { return !n.isArtist() && n.keyForMerge() == key; }), staying.end());
+                    a = placeTagNear(cnv, g, std::move(a), staying, canvasRegions);
                 } else {
                     a.x = static_cast<float>(o->getProperty("x"));
                     a.y = static_cast<float>(o->getProperty("y"));
                 }
                 built.push_back(a);
+                staying.push_back(a); // the next item of this call keeps out of its way too (one growing list)
                 edits.push_back(TagEdit { a.keyForMerge().toStdString(), a });
             }
         }
@@ -370,14 +378,19 @@ void MCPBridge::pdAiAnnotate(const juce::String& action, const juce::OSCMessage&
 
 // Fork night B: a measurement writes its own tag (/meter/read ... tag <canvas> <tempId>, capability measure_tag). The words come
 // from the meter's own numbers (mcp::tags::measuredTag); the tag is merged under the box's tool key (mcp::tags::toolTagKey), so
-// it replaces the last tool word on that box and never touches the artist's notes. Any thread; the work is posted. Returns
-// false when the canvas or the box is unknown now (nothing is posted then).
+// it replaces the last tool word on that box and never touches the artist's notes. A bridge worker thread (it takes the Pd lock to
+// resolve the box); the work is posted. Returns false when the canvas or the box is unknown now (nothing is posted then).
 bool MCPBridge::placeMeasuredTag(juce::String const& canvasArg, juce::String const& tempId, bool windowRan, float peakDb)
 {
     if (!processor || !mcp::tags::plausibleTempId(tempId.toStdString())) return false;
     auto const canvasName = normalizeCanvas(canvasArg);
     t_canvas* cnv = processor->getMcp()->getCanvasBySymbol(canvasName);
     if (!cnv) return false;
+    {
+        // review M3: "posted" only for a box that is there now (the message thread resolves it again, for a delete in between)
+        McpHost::PdLockScope lock(*processor);
+        if (!processor->getMcp()->resolveStableId(canvasName, tempId)) return false;
+    }
     auto const words = mcp::tags::measuredTag(windowRan, peakDb);
     postMessage([proc = processor, cnv, canvasName, tempId, words]() {
         if (mcpCanvasGone(cnv)) return;

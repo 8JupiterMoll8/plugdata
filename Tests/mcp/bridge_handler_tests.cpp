@@ -8143,6 +8143,14 @@ void runTagMergeCases(Harness& h, PluginProcessor& processor)
 
     CHECK(annotate("tm3", "[]", nullptr).has_value()); // a clean canvas
     putHers();
+    // review H1: her note keeps who it is (its uid) while merges move the list around it
+    auto const hersUid = [&] {
+        for (auto const& n : session.getMcpAnnotations(mainCnv))
+            if (n.isArtist()) return n.uid;
+        return std::uint64_t { 0 };
+    };
+    auto const uidBefore = hersUid();
+    CHECK(uidBefore != 0);
     // merge on her box: hers stays, his comes in
     auto m1 = annotate("tm4", R"([{"target":"tm_lop","text":"900 -> 2400 Hz","kind":"fact"}])", "merge");
     CHECK(m1.has_value() && m1->num(0) == 1);
@@ -8155,6 +8163,10 @@ void runTagMergeCases(Harness& h, PluginProcessor& processor)
     CHECK(count([](auto const& n) { return n.text == "900 -> 2400 Hz"; }) == 0);
     CHECK(count([](auto const& n) { return n.text == "2400 -> 1800 Hz"; }) == 1);
     CHECK(count([](auto const& n) { return n.text == "saw" && n.greyAfterS == 0.0; }) == 1);
+    CHECK(hersUid() == uidBefore);
+    // a greyAfterMs that is not a number is the default, never "never grey" (review M5)
+    CHECK(annotate("tm5b", R"([{"target":"tm_osc","text":"nul","greyAfterMs":null}])", "merge").has_value());
+    CHECK(count([](auto const& n) { return n.text == "nul" && n.greyAfterS == 60.0; }) == 1);
     // an AI item cannot write in her hand
     CHECK(annotate("tm6", R"([{"target":"tm_osc","text":"forged","kind":"artist"}])", "merge").has_value());
     CHECK(count([](auto const& n) { return n.text == "forged" && !n.isArtist(); }) == 1);
@@ -8184,11 +8196,14 @@ void runTagMergeCases(Harness& h, PluginProcessor& processor)
     CHECK(hersThere());
     // an unknown box: not posted (0), nothing added
     auto r3 = h.call("/meter/read", { "tm14", -1, "tag", "main", "no_such_box" }, "/meter/read/reply/tm14", 3000);
-    CHECK(r3.has_value() && r3->num(22) == 1); // the canvas is known: posted; the box is resolved on the message thread
+    CHECK(r3.has_value() && r3->args.size() >= 23 && r3->num(22) == 0); // review M3: "posted" only for a box that is there
     sleepMs(300);
     CHECK(count([](auto const& n) { return n.mergeKey == "tool:no_such_box"; }) == 0);
     auto r4 = h.call("/meter/read", { "tm15", -1, "tag", "pd-nope", "tm_lop" }, "/meter/read/reply/tm15", 3000);
     CHECK(r4.has_value() && r4->num(22) == 0);
+    // "tag" without its canvas and box: 0, never silence
+    auto r6 = h.call("/meter/read", { "tm16b", -1, "tag", "main" }, "/meter/read/reply/tm16b", 3000);
+    CHECK(r6.has_value() && r6->args.size() >= 23 && r6->num(22) == 0);
     // a read without the tail has no arg 22
     auto r5 = h.call("/meter/read", { "tm16" }, "/meter/read/reply/tm16", 3000);
     CHECK(r5.has_value() && r5->args.size() == 22);

@@ -108,6 +108,21 @@ struct McpSession {
         // an AI tag is drawn grey (0 = never; the artist's own note never greys).
         juce::String mergeKey;
         double greyAfterS = 60.0;
+        // Review H1 (fork night B): who a note is, whatever its place in the list (a merge reorders the list). The note editor
+        // holds this, never only the index. Every new note gets the next number; a copy keeps it.
+        std::uint64_t uid = nextAnnotationUid();
+        static std::uint64_t nextAnnotationUid()
+        {
+            static std::atomic<std::uint64_t> counter { 0 };
+            return ++counter;
+        }
+        /** The place of the note `uid` in `notes`, or -1 (it is gone). */
+        static int indexOfUid(std::vector<McpAnnotation> const& notes, std::uint64_t uid)
+        {
+            for (std::size_t i = 0; i < notes.size(); ++i)
+                if (notes[i].uid == uid) return static_cast<int>(i);
+            return -1;
+        }
         bool isArtist() const { return kind.equalsIgnoreCase("artist"); }
         juce::String keyForMerge() const { return mergeKey.isNotEmpty() ? mergeKey : targetId; }
     };

@@ -230,6 +230,10 @@ public:
     std::unique_ptr<juce::TextEditor> mcpNoteEditor;
     NVGImage mcpNoteRenderer; // draws the editor into the GPU frame (live typing)
     int mcpNoteEditIndex = -1;
+    // Review H1 (fork night B): the uid of the note under the editor; the editor's writes find the note by it (a merge or a
+    // removal moves the others). beginNoteEdit sets both.
+    std::uint64_t mcpNoteEditUid = 0;
+    void beginNoteEdit(int index);
     std::uint32_t mcpNoteOpenedAt = 0; // grace period so it can't self-close on open
     int mcpNoteHover = -1;             // hovered note index (-1 = none)
     bool mcpNoteHoverClose = false;    // hovering the dismiss "x"
@@ -525,6 +529,7 @@ public:
         CanvasMcpLayer* layer;
     };
     std::unique_ptr<TagAgeTimer> mcpTagAgeTimer;
+    double mcpTagAgeArmedAt = -1.0; // the moment the timer is armed for (review M2)
     // Fork night B: the overlay panel's one "calm" switch (settings overlays.ai_calm): every AI tag but the newest grey, the
     // regions, ghosts and marks at mcp::tags::kCalmAlpha. The artist's own notes are never calmed. Read in updateOverlays.
     bool mcpCalm = false;

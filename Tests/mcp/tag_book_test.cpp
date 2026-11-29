@@ -175,13 +175,13 @@ void measuredTagWords()
 {
     using mcp::tags::measuredTag;
     auto const loud = measuredTag(true, -12.4f);
-    CHECK(loud.text == "fired: out -12 dB");
+    CHECK(loud.text == "fired: master -12 dB");
     CHECK(loud.kind == "fact");
     auto const quiet = measuredTag(true, -100.0f);
-    CHECK(quiet.text == "fired: out silent");
+    CHECK(quiet.text == "fired: master silent");
     CHECK(quiet.kind == "fact");
     auto const low = measuredTag(true, -70.0f);
-    CHECK(low.text == "fired: out -70 dB, under -60");
+    CHECK(low.text == "fired: master -70 dB, under -60");
     auto const none = measuredTag(false, -12.0f); // the window never ran: no number may be shown
     CHECK(none.text == "fired: not measured");
     CHECK(none.kind == "guess");
