@@ -11,6 +11,7 @@
 //    tab (keep / no / another / words), the old text struck through beside a changed box, his new boxes dashed "new, Alphi's".
 // Message thread only. Drawing records into the async NanoVG context; no timer starts here and paint never sets bounds.
 
+#include <cmath>
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "Utility/Config.h"
 #include "Utility/Fonts.h"
@@ -588,12 +589,22 @@ void CanvasMcpLayer::paintAfterAnswer(NVGcontext* nvg)
         auto const b = o->getBounds().reduced(Object::margin).toFloat();
         float const midY = b.getCentreY();
         if (m.kind == mcp::AnswerMarkKind::New) {
+            // dashed = his idea, not kept yet (alphi-style.md 5): dashes drawn as segments (the same on every renderer)
+            float const x0 = b.getX() - 4.0f, y0 = b.getY() - 4.0f, x1 = b.getRight() + 4.0f, y1 = b.getBottom() + 4.0f;
             nanovg::nvgBeginPath(nvg);
-            nanovg::nvgRoundedRect(nvg, b.getX() - 3.0f, b.getY() - 3.0f, b.getWidth() + 6.0f, b.getHeight() + 6.0f, 4.0f);
-            nanovg::nvgDashLength(nvg, 4.0f);
-            nanovg::nvgLineStyle(nvg, NVG_LINE_DASHED);
-            mcpai::strokeOutline(nvg, mcp::aiBlue, 1.5f);
-            nanovg::nvgLineStyle(nvg, NVG_LINE_SOLID);
+            auto dashes = [nvg](float ax, float ay, float bx, float by) {
+                float const len = std::hypot(bx - ax, by - ay);
+                for (float t = 0.0f; t < len; t += 7.0f) {
+                    float const e = std::min(len, t + 4.0f);
+                    nanovg::nvgMoveTo(nvg, ax + (bx - ax) * t / len, ay + (by - ay) * t / len);
+                    nanovg::nvgLineTo(nvg, ax + (bx - ax) * e / len, ay + (by - ay) * e / len);
+                }
+            };
+            dashes(x0, y0, x1, y0);
+            dashes(x1, y0, x1, y1);
+            dashes(x1, y1, x0, y1);
+            dashes(x0, y1, x0, y0);
+            mcpai::strokeOutline(nvg, mcp::aiBlue, 1.6f);
             static juce::String const label("new, Alphi's");
             static float const labelW = textWidthOf(kBold, 10.5f, label);
             text(nvg, kBold, 10.5f, b.getRight() + 10.0f, midY, label, mcpai::colour(mcp::aiBlue));
