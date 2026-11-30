@@ -369,6 +369,23 @@ static void sayExpiryRepaint()
     board.apply(*fin, 5000);
     auto const k2 = mcp::alphiSayKey(board, 5000);
     CHECK(k2 != k0 && k2 != k1);
+
+    // Costume night: the role is part of the key: on, the end of its change line (lineMs), its expiry (holdMs).
+    using T = mcp::AlphiCostumeTiming;
+    mcp::AlphiSayBoard rb;
+    auto r = mcp::alphiSayFrom("measuring", "busy", "measuring", "t2", 60000);
+    CHECK(r.has_value());
+    auto const r0 = mcp::alphiSayKey(rb, 1000);
+    r->role = mcp::AlphiRole::Doctor;
+    rb.apply(*r, 1000);
+    auto const r1 = mcp::alphiSayKey(rb, 1000);
+    CHECK(r1 != r0);
+    auto const r2 = mcp::alphiSayKey(rb, 1000 + T::lineMs);
+    CHECK(r2 != r1); // the "as doctor:" line ends: one repaint
+    CHECK(mcp::alphiSayKey(rb, 1000 + T::lineMs + 500) == r2);
+    auto const r3 = mcp::alphiSayKey(rb, 1000 + T::holdMs);
+    CHECK(r3 != r2); // the costume comes off: one repaint
+    CHECK(mcp::alphiSayKey(rb, 1000 + T::holdMs + 500) == r3);
 }
 
 // Live check 2026-11-05 (d1-live L7b, flow on + sparks) and the owner's brake rule: while the face is drawn and flow is

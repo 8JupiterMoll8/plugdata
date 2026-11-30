@@ -7973,6 +7973,17 @@ void runAlphiSayCases(Harness& h, PluginProcessor& processor)
     say(R"({"text":"number role","kind":"plain","state":"idle","turn":"asR5","ttlMs":3000,"role":7})");
     CHECK(until([&] { auto x = board.line(now()); return x && x->turn == "asR5"; }, 2000));
     CHECK(board.role(now()) == mcp::AlphiRole::None);
+    // review L3/gap 3: null, "", true, {} and ["doctor"] are all none (a present role that is not a known word)
+    int k = 0;
+    for (auto const* v : { "null", R"("")", "true", "{}", R"(["doctor"])" }) {
+        say(R"({"text":"on","kind":"plain","state":"idle","turn":"asRo)" + std::to_string(k) + R"(","ttlMs":3000,"role":"builder"})");
+        CHECK(until([&] { return board.role(now()) == mcp::AlphiRole::Builder; }, 2000));
+        say(R"({"text":"off","kind":"plain","state":"idle","turn":"asRf)" + std::to_string(k) + R"(","ttlMs":3000,"role":)" + v + "}");
+        auto const turn = "asRf" + std::to_string(k);
+        CHECK(until([&] { auto x = board.line(now()); return x && x->turn == turn; }, 2000));
+        CHECK(board.role(now()) == mcp::AlphiRole::None);
+        ++k;
+    }
     // a say that breaks the contract changes no costume either
     say(R"({"text":"x","kind":"busy","state":"idle","turn":"asR6","ttlMs":3000,"role":"performer"})");
     sleepMs(300);

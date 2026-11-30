@@ -30,10 +30,12 @@ std::optional<mcp::AlphiSay> alphiSayOfJson(juce::String const& json)
     if (!text || !kind || !state || !turn || !ttlIsNumber) return std::nullopt;
     auto say = mcp::alphiSayFrom(*text, *kind, *state, *turn, static_cast<double>(ttl));
     // Costume night: the optional role (capability alphi_say_role). Absent: the costume stays as it is; a string is
-    // read by alphiRoleOf (unknown -> none); any other type is none. A role never refuses a say.
-    auto const role = o->getProperty("role");
-    if (say && !role.isVoid())
+    // read by alphiRoleOf (unknown -> none); any other value, null included, is none (review L3: hasProperty, not
+    // isVoid). A role never refuses a say.
+    if (say && o->hasProperty("role")) {
+        auto const role = o->getProperty("role");
         say->role = role.isString() ? mcp::alphiRoleOf(role.toString().toStdString()) : mcp::AlphiRole::None;
+    }
     return say;
 }
 

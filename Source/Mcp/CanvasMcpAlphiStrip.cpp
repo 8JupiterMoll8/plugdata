@@ -161,13 +161,11 @@ void CanvasMcpLayer::paintAlphiFx(NVGcontext* nvg, std::int64_t nowMs)
     }
 }
 
-void CanvasMcpLayer::paintAlphiCostume(NVGcontext* nvg, std::int64_t nowMs)
+void CanvasMcpLayer::paintAlphiCostume(NVGcontext* nvg, mcp::AlphiRole role)
 {
     // Costume night: the item of the role he wears (McpAlphiCostume.h), design px inside the face transform (48 x 56),
     // calm (nothing moves). None: nothing (today's robot).
-    if (!canvas.pd)
-        return;
-    auto const parts = mcp::alphiCostume(canvas.pd->getMcp()->session.alphiSay.role(nowMs));
+    auto const parts = mcp::alphiCostume(role);
     if (parts.empty())
         return;
     NVGScopedState scoped(nvg); // the caps and joins stay the costume's
@@ -254,7 +252,8 @@ mcp::ApprovalRect CanvasMcpLayer::paintAlphiStripNow(NVGcontext* nvg)
         return {};
     }
     // Costume night: right after a role change the line names it once ("as doctor: ..."); show, don't ask.
-    text = mcp::alphiCostumeLine(board.role(now), board.roleJustChanged(now), text);
+    auto const roleNow = board.roleView(now);
+    text = mcp::alphiCostumeLine(roleNow.role, roleNow.justChanged, text);
 
     auto const [view, zoom] = alphiView();
     auto const face = asRect(mcpAlphiFrame);
@@ -369,7 +368,7 @@ void CanvasMcpLayer::alphiMotionWake()
     bool const wake = mcp::alphiPulseWake(mcpAlphiPulseDrawn, mcpAlphiPulseLevel, look)
         || mcp::alphiSayKey(board, now) != mcpAlphiSayKeyDrawn || mcpAlphiLineClock.moving(now)
         || mcpAlphiLineClock.dizzy(now) != mcpAlphiDizzyDrawn || mcpAlphiLineClock.lineAlpha(now) != mcpAlphiLineAlphaDrawn
-        || board.activity(now).has_value() || gazeMoved;
+        || board.activity(now).has_value() || gazeMoved || board.role(now) != mcpAlphiCostumeDrawn;
     if (!wake)
         return;
     if (!mcpAlphiMotionTimer)
@@ -399,7 +398,8 @@ void CanvasMcpLayer::alphiMotionTick()
     auto const gaze = alphiGazeNow(asRect(mcpAlphiFrame));
     bool const gazeMoved = std::fabs(gaze.dx - mcpAlphiGazeDrawn.dx) > 0.25f || std::fabs(gaze.dy - mcpAlphiGazeDrawn.dy) > 0.25f;
     bool const sayChanged = mcp::alphiSayKey(board, now) != mcpAlphiSayKeyDrawn || mcpAlphiLineClock.dizzy(now) != mcpAlphiDizzyDrawn
-        || mcpAlphiLineClock.lineAlpha(now) != mcpAlphiLineAlphaDrawn;
+        || mcpAlphiLineClock.lineAlpha(now) != mcpAlphiLineAlphaDrawn
+        || board.role(now) != mcpAlphiCostumeDrawn; // review M1: the costume is on his face, tracked like the spiral
     if (!in.covered && (mcp::alphiMotionRun(in) || sayChanged || gazeMoved)) {
         // While busy only the sparks / dots move: at most busyRepaintMs apart (~12 Hz), and the measuring dots only
         // when the lit dot changes. The pulse, the line, the say and the gaze still repaint at the full rate.

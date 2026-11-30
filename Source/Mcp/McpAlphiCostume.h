@@ -169,7 +169,7 @@ inline std::vector<AlphiCostumePart> alphiCostume(AlphiRole r)
     }
 }
 
-// A short name of the drawn item (tests, the paint's repaint key).
+// A short name of the drawn item (tests and logs).
 inline char const* alphiCostumeKey(AlphiRole r)
 {
     switch (r) {

@@ -202,6 +202,11 @@ inline std::int64_t alphiSayNowMs()
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
+struct AlphiRoleView {
+    AlphiRole role = AlphiRole::None;
+    bool justChanged = false;
+};
+
 // The two slots. Any thread (own lock): the handler writes, the canvas reads.
 class AlphiSayBoard {
 public:
@@ -228,19 +233,17 @@ public:
     std::optional<AlphiSaySlot> activity(std::int64_t nowMs) const { return shown(activitySlot, nowMs); }
     std::optional<AlphiSaySlot> line(std::int64_t nowMs) const { return shown(lineSlot, nowMs); }
 
-    // The costume worn now (none when no say named one, none was asked, or the hold ran out).
-    AlphiRole role(std::int64_t nowMs) const
+    // The costume worn now (none when no say named one, none was asked, or the hold ran out) and whether it changed to
+    // that role within the last lineMs (the strip says it; never for none). One lock: one snapshot (review L1).
+    AlphiRoleView roleView(std::int64_t nowMs) const
     {
         std::lock_guard<std::mutex> const lock(mutex);
-        return roleLocked(nowMs);
+        AlphiRole const r = roleLocked(nowMs);
+        bool const just = r != AlphiRole::None && nowMs >= roleChangedMs && nowMs - roleChangedMs < AlphiCostumeTiming::lineMs;
+        return { r, just };
     }
-
-    // The costume changed to a role within the last lineMs: the strip says it once (never for none).
-    bool roleJustChanged(std::int64_t nowMs) const
-    {
-        std::lock_guard<std::mutex> const lock(mutex);
-        return roleLocked(nowMs) != AlphiRole::None && nowMs >= roleChangedMs && nowMs - roleChangedMs < AlphiCostumeTiming::lineMs;
-    }
+    AlphiRole role(std::int64_t nowMs) const { return roleView(nowMs).role; }
+    bool roleJustChanged(std::int64_t nowMs) const { return roleView(nowMs).justChanged; }
 
 private:
     AlphiRole roleLocked(std::int64_t nowMs) const { return nowMs < roleUntilMs ? currentRole : AlphiRole::None; }

@@ -58,7 +58,7 @@ static void items()
     // the five items differ (a costume names its role)
     for (auto a : allRoles)
         for (auto b : allRoles)
-            if (a != b) CHECK(mcp::alphiCostumeKey(a) != mcp::alphiCostumeKey(b));
+            if (a != b) CHECK(std::string(mcp::alphiCostumeKey(a)) != std::string(mcp::alphiCostumeKey(b)));
     // the hats sit on the head's top-left, clear of the antenna stem (x 23..25); the hand items sit at the sides
     for (auto r : { AlphiRole::Builder, AlphiRole::SoundDesigner })
         for (auto const& p : mcp::alphiCostume(r))

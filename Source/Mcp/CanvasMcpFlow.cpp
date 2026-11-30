@@ -418,7 +418,11 @@ void CanvasMcpLayer::paintAlphi(NVGcontext* nvg)
         nanovg::nvgFill(nvg);
     }
     paintAlphiFx(nvg, sayNow); // sparks (building), dots (measuring)
-    paintAlphiCostume(nvg, sayNow); // costume night: the role's item (none: today's robot)
+    // Costume night: the role's item (none: today's robot); recorded as drawn only when this paint covered his rect
+    // (review M1), so an expiry that a paint elsewhere saw still repaints his face.
+    auto const costume = canvas.pd->getMcp()->session.alphiSay.role(sayNow);
+    mcpAlphiCostumeDrawn = mcp::alphiDrawnAfterPaint(mcpAlphiCostumeDrawn, costume, gate.frameInRegion);
+    paintAlphiCostume(nvg, costume);
 
     // Chin: "FLOW" while on.
     if (look.label) {

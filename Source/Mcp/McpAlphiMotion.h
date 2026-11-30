@@ -190,7 +190,8 @@ inline std::string alphiSayKey(AlphiSayBoard const& board, std::int64_t nowMs)
     add(board.activity(nowMs));
     add(board.line(nowMs));
     // Costume night: the costume and its one change line (a change or an expiry repaints his face and strip).
-    k += std::to_string(static_cast<int>(board.role(nowMs))) + (board.roleJustChanged(nowMs) ? "!" : ".");
+    auto const rv = board.roleView(nowMs);
+    k += std::to_string(static_cast<int>(rv.role)) + (rv.justChanged ? "!" : ".");
     return k;
 }
 
