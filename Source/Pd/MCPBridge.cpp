@@ -55,6 +55,12 @@ void MCPBridge::unbindWidgetAsk()
 {
     if (!widgetAsk) return;
     widgetAsk->pump.stopTimer();
+    if (processor) { // ai.ear: no pump, no ears (the audio thread stops its filters at the next block)
+        auto& session = processor->getMcp()->session;
+        session.earServerUntilMs.store(0, std::memory_order_release);
+        session.ear.setEnabled(false);
+        earWidgetBound.store(false, std::memory_order_relaxed);
+    }
     if (!processor) return;
     McpHost::PdLockScope const lock(*processor);
     // The state receivers go first and whatever the ask receiver is: they are bound to Pd names too, and a state receiver left bound
@@ -160,9 +166,48 @@ void MCPBridge::setWidgetFocusMouseHeldForTests(std::function<bool()> held)
     if (widgetAsk) widgetAsk->mouseHeldForTests = std::move(held);
 }
 
+void MCPBridge::pumpEar()
+{
+    if (!processor) return;
+    auto const now = mcpAskNowMs(); // steady: a wall-clock step never stops the ears
+    if (now - earLastPumpMs < mcp::ear::kWindowMs && now >= earLastPumpMs) return; // calm: never faster than the frames come
+    earLastPumpMs = now;
+    auto& session = processor->getMcp()->session;
+    using Who = mcp::ear::EarBands::Who;
+    // The server's listen time: its own flag, off once the time ran out (read again after: a /meter/ear meanwhile wins).
+    if (session.ear.wants(Who::server) && now >= session.earServerUntilMs.load(std::memory_order_acquire)) {
+        session.ear.want(Who::server, false);
+        if (now < session.earServerUntilMs.load(std::memory_order_acquire))
+            session.ear.want(Who::server, true);
+    }
+    // Is a widget listening on `ai-ear`? Never WAIT for the Pd lock here (this runs every 100 ms on the message thread while the
+    // bridge serves, also when nobody listens): a busy lock skips this tick and the next one asks again.
+    if (!processor->audioLock.tryEnter()) return;
+    {
+        McpHost::PdLockScope const lock(*processor); // recursive: the audio lock is already ours, sets the instance
+        t_symbol* const name = gensym("ai-ear");
+        bool const bound = name && name->s_thing;
+        earWidgetBound.store(bound, std::memory_order_relaxed);
+        session.ear.want(Who::widget, bound);
+        mcp::ear::Frame frame;
+        bool const fresh = bound && session.ear.latest(frame)
+            && mcp::ear::ageMs(frame.atMs, juce::Time::getMillisecondCounter()) <= mcp::ear::kFreshMs; // never an old frame as if live
+        if (fresh && frame.number != earLastSentFrame) {
+            earLastSentFrame = frame.number;
+            auto const values = mcp::ear::widgetAtoms(frame);
+            std::array<t_atom, mcp::ear::kWidgetAtoms> atoms {};
+            for (std::size_t i = 0; i < values.size(); ++i)
+                SETFLOAT(&atoms[i], values[i]);
+            pd_typedmess(name->s_thing, gensym("bands"), static_cast<int>(atoms.size()), atoms.data());
+        }
+    }
+    processor->audioLock.exit();
+}
+
 void MCPBridge::pumpWidgetAsks()
 {
     if (!widgetAsk) return;
+    pumpEar(); // ai.ear: Alphi's ears (at most every 100 ms)
     pumpThingDrags(); // fork night C: a widget's thing to drag goes to the GUI first (her hand is waiting)
     std::vector<mcp::WidgetAskEvent> events;
     mcp::WidgetAskEvent e;

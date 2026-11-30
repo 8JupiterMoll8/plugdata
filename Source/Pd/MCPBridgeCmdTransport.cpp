@@ -393,6 +393,9 @@ std::vector<std::string> MCPBridge::capabilityList() const
         "ai_annotate_merge",
         // Fork night B: `/meter/read <corrId> <gen> tag <canvas> <tempId>`: the measurement writes its own tag on that box (arg 22)
         "measure_tag",
+        // ai.ear (night item 8): /meter/ear <corrId> [listenMs] answers eight octave band levels of the final output (JSON), and
+        // a widget bound to `ai-ear` hears `bands <frame> <peakDb> <rmsDb> <b1..b8>` at most 10 times a second
+        "ear_bands",
         // PRD overlay: titled regions grouping objects (structure at a glance)
         "ai_region",
         // Cinematic Viewport HUD & Subtitle overlay for video/tutorial capture

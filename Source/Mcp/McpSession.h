@@ -28,6 +28,7 @@
 #include "Mcp/McpOverlayStore.h" // regions, tags and ghosts: one list per canvas
 #include "Mcp/McpAlphi.h"
 #include "Mcp/McpAlphiSay.h"
+#include "Mcp/McpEarBands.h" // ai.ear: band levels of the final output
 #include "Pd/MCPBridgeAcLevel.h" // V1 AC taps (JUCE-free)
 #include "Pd/MCPBridgeWireActivity.h" // V1 wire_activity: one window per instance
 
@@ -681,6 +682,12 @@ struct McpSession {
     std::atomic<int> mcpSpecLimit { 0 };
     std::atomic<int> mcpSpecCapacity { 0 };
     std::vector<float> mcpSpecBuffer;
+
+    // --- ai.ear (night item 8): eight octave band levels of the FINAL output, one frame per 100 ms -----------------
+    // The audio thread writes (McpHost::audioBlockFinished, last), only while switched on; the bridge's widget pump
+    // switches it on while a widget listens on `ai-ear` or the server asked (/meter/ear), and hands the frames on.
+    mcp::ear::EarBands ear;
+    std::atomic<std::int64_t> earServerUntilMs { 0 }; // the server's listen time ends here (mcpAskNowMs: the steady clock)
 
     // --- Monitor tap: solo / mute (NON-DESTRUCTIVE) --------------------------
     // The audio thread reads the target node's outlet buffer (resolved once on

@@ -196,6 +196,7 @@ MCP_VERB(meter, "arm_spectral", meterArmSpectral)
 MCP_VERB(meter, "read_spectral", meterReadSpectral)
 MCP_VERB(meter, "master", meterMaster)
 MCP_VERB(meter, "trace", meterTrace)
+MCP_VERB(meter, "ear", meterEar)
 
 // ── transport ──
 MCP_VERB(transport, "set_bpm", transportSetBpm)

@@ -221,6 +221,11 @@ void McpHost::audioBlockFinished(AudioBuffer<float>& buffer)
         }
         session.mcpSpecBusy.store(false, std::memory_order_release);
     }
+
+    // ai.ear (night item 8): the band levels of what leaves the app. One atomic load while nobody listens; listening,
+    // eight biquads over the channel mean and a seqlock publish every 100 ms (Mcp/McpEarBands.h: no allocation, no lock).
+    session.ear.process(buffer.getArrayOfReadPointers(), outputs, buffer.getNumSamples(), processor.getSampleRate(),
+        juce::Time::getMillisecondCounter());
 }
 
 // Every Pd sub-block, right after performDSP and before the output copy.

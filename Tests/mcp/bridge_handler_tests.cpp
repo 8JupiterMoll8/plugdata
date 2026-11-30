@@ -7724,7 +7724,7 @@ void runZeroArgCases(Harness& h)
         auto const* e = f ? f->find("error") : nullptr;
         refused += (f && field(*f, "outcome") == "rejected" && e && field(*e, "code") == "bad_frame") ? 1 : 0;
     }
-    CHECK(guarded == 29 && refused == guarded); // +1 ai_widget phase 3 widget_call (minArgs 4; counts once the v2 schema has its row); +1 truth slice 3 send_checked (minArgs 4); 19 since /pd/midi_devices (minArgs 1); +2 P11 /pd/bound, /pd/selection_get; +2 P12c approval_show/clear (minArgs 2); +3 P12a flow_mode_get/off, ownership (P12a.1: the offer verb is gone); +1 Alphi drop 1 alphi_say (minArgs 1)
+    CHECK(guarded == 30 && refused == guarded); // +1 ai.ear /meter/ear (minArgs 1, night item 8); +1 ai_widget phase 3 widget_call (minArgs 4; counts once the v2 schema has its row); +1 truth slice 3 send_checked (minArgs 4); 19 since /pd/midi_devices (minArgs 1); +2 P11 /pd/bound, /pd/selection_get; +2 P12c approval_show/clear (minArgs 2); +3 P12a flow_mode_get/off, ownership (P12a.1: the offer verb is gone); +1 Alphi drop 1 alphi_say (minArgs 1)
 }
 
 // Alphi drop 1, step W: /pd/alphi_say <json {text, kind, state, turn, ttlMs}>. No reply on v1 (nothing at all comes
@@ -8123,6 +8123,135 @@ void runOverlayCanvasCases(Harness& h, PluginProcessor& processor)
         }
     }, 3000);
     absFile.deleteFile();
+}
+
+// ai.ear (night item 8): /meter/ear answers eight measured band levels of the final output, and a receiver on `ai-ear` (what
+// the widget binds) hears `bands <frame> <peakDb> <rmsDb> <b1..b8>` from the pump, at most every 100 ms.
+namespace earcases {
+std::mutex lock;
+std::vector<std::vector<float>> heard; // the atoms of each `bands` message
+std::vector<std::chrono::steady_clock::time_point> heardAt; // when each came
+t_class* earProbeClass = nullptr;
+void earProbeAnything(t_object*, t_symbol* s, int argc, t_atom* argv)
+{
+    if (std::strcmp(s->s_name, "bands") != 0) return;
+    std::vector<float> v;
+    for (int i = 0; i < argc; ++i)
+        v.push_back(argv[i].a_type == A_FLOAT ? argv[i].a_w.w_float : -999.0f);
+    std::lock_guard<std::mutex> g(lock);
+    heard.push_back(std::move(v));
+    heardAt.push_back(std::chrono::steady_clock::now());
+}
+} // namespace earcases
+
+void runEarCases(Harness& h, PluginProcessor& processor)
+{
+    using namespace earcases;
+    std::printf("ai.ear: band levels of the final output (/meter/ear, ai-ear)\n");
+    CHECK(hasCap(h, "ear_bands", "ear0"));
+    auto* host = processor.getMcp();
+    auto& session = host->session;
+    // bad listen time: refused
+    auto bad = h.call("/meter/ear", { "ear1", -5 }, "/meter/ear/error/ear1", 3000);
+    CHECK(bad.has_value() && bad->str(0).rfind("error:", 0) == 0);
+
+    clearMain(h, "ear2");
+    auto made = h.call("/pd/batch_atomic",
+        { "main", "ear3", 0, 0, 0, 3, 3,
+            "ear_osc", 1300, 40, "obj", "osc~", 1, "1000",
+            "ear_amp", 1300, 80, "obj", "*~", 1, "0.25",
+            "ear_dac", 1300, 120, "obj", "dac~", 0,
+            "ear_osc", 0, "ear_amp", 0,
+            "ear_amp", 0, "ear_dac", 0,
+            "ear_amp", 0, "ear_dac", 1,
+            0, 5, 10, 0 },
+        "/pd/batch_atomic/reply/ear3");
+    CHECK(made.has_value() && made->num(0) == 3);
+    h.fire("/pd/dsp", { 1 });
+    // switch on, then read once the first frames are in
+    auto first = h.call("/meter/ear", { "ear4", 3000 }, "/meter/ear/reply/ear4", 3000);
+    CHECK(first.has_value());
+    if (first) {
+        auto const j = parseJson(*first);
+        CHECK(j["source"].toString() == "master");
+        CHECK(static_cast<bool>(j["listening"]));
+        CHECK(static_cast<int>(j["windowMs"]) == 100);
+    }
+    sleepMs(450);
+    auto read = h.call("/meter/ear", { "ear5", 0 }, "/meter/ear/reply/ear5", 3000);
+    CHECK(read.has_value());
+    if (read) {
+        auto const j = parseJson(*read);
+        std::printf("  ear: %s\n", read->str(0).c_str());
+        CHECK(static_cast<bool>(j["measured"]));
+        CHECK(static_cast<int>(j["frame"]) >= 2);
+        CHECK(static_cast<int>(j["ageMs"]) <= 1000);
+        auto* bands = j["bands"].getArray();
+        CHECK(bands && bands->size() == 8);
+        if (bands && bands->size() == 8) {
+            int loudest = 0;
+            for (int b = 1; b < 8; ++b)
+                if (static_cast<double>((*bands)[b]["db"]) > static_cast<double>((*bands)[loudest]["db"])) loudest = b;
+            CHECK(static_cast<int>((*bands)[4]["hz"]) == 1000);
+            CHECK(loudest == 4); // the 1 kHz tone lights the 1 kHz band
+            CHECK(static_cast<double>((*bands)[0]["db"]) < static_cast<double>((*bands)[4]["db"]) - 20.0);
+        }
+        CHECK(static_cast<double>(j["peakDb"]) > -60.0); // some sound left the app (the master volume decides how much)
+    }
+
+    // the widget path: a receiver on `ai-ear` keeps the ears on and hears the frames
+    t_object* probe = nullptr;
+    CHECK(host->pdWait([&] {
+        if (!earProbeClass) {
+            earProbeClass = class_new(gensym("mcp_test_ear_probe"), nullptr, nullptr, sizeof(t_object), CLASS_PD, static_cast<t_atomtype>(0));
+            class_addanything(earProbeClass, reinterpret_cast<t_method>(earProbeAnything));
+        }
+        probe = reinterpret_cast<t_object*>(pd_new(earProbeClass));
+        pd_bind(&probe->ob_pd, gensym("ai-ear"));
+    }, 2000));
+    {
+        std::lock_guard<std::mutex> g(lock);
+        heard.clear();
+        heardAt.clear();
+    }
+    sleepMs(900);
+    std::vector<std::vector<float>> got;
+    std::vector<std::chrono::steady_clock::time_point> at;
+    {
+        std::lock_guard<std::mutex> g(lock);
+        got = heard;
+        at = heardAt;
+    }
+    std::printf("  ai-ear heard %zu frames in 900 ms\n", got.size());
+    CHECK(got.size() >= 2);
+    for (std::size_t i = 1; i < at.size(); ++i) // calm: at most 10 a second (the pump's 100 ms gate, a little timer slack)
+        CHECK(std::chrono::duration_cast<std::chrono::milliseconds>(at[i] - at[i - 1]).count() >= 90);
+    if (!got.empty()) {
+        auto const& last = got.back();
+        CHECK(last.size() == 11);
+        if (last.size() == 11) {
+            int loudest = 3;
+            for (int i = 4; i < 11; ++i)
+                if (last[static_cast<std::size_t>(i)] > last[static_cast<std::size_t>(loudest)]) loudest = i;
+            CHECK(loudest == 3 + 4);
+        }
+        // frames are new each time (never the same frame twice)
+        for (std::size_t i = 1; i < got.size(); ++i)
+            CHECK(got[i][0] != got[i - 1][0]);
+    }
+    auto withWidget = h.call("/meter/ear", { "ear6", 0 }, "/meter/ear/reply/ear6", 3000);
+    CHECK(withWidget.has_value() && static_cast<bool>(parseJson(*withWidget)["widget"]));
+    host->pdWait([&] {
+        pd_unbind(&probe->ob_pd, gensym("ai-ear"));
+        pd_free(&probe->ob_pd);
+    }, 2000);
+    // nobody listens and the server's time is over: the pump switches the ears off
+    session.earServerUntilMs.store(0);
+    bool off = false;
+    for (int waited = 0; waited < 2000 && !(off = !session.ear.isEnabled()); waited += 20)
+        sleepMs(20);
+    CHECK(off);
+    clearMain(h, "ear7");
 }
 
 // Fork night B (2026-11-29, "her notes never wiped"): /pd/ai_annotate's mode word (capability ai_annotate_merge) and the
@@ -9342,6 +9471,7 @@ int main()
             runAlphiSayCases(harness, processor);
             runOverlayCanvasCases(harness, processor);
             runTagMergeCases(harness, processor);
+            runEarCases(harness, processor);
             runChatListenerCases(harness, *bridge);
             runPillLaneCases(harness, *bridge);
             runLimiterPatchCases(processor);

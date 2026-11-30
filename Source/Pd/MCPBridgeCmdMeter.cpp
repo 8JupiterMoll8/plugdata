@@ -8,6 +8,7 @@
 
 #include "MCPBridgeCmdCommon.h"
 #include "MCPBridgeTraceTaps.h"
+#include "MCPBridgeWidgetAsk.h" // ai.ear: mcpAskNowMs, the steady clock of the pump
 
 #include <limits>
 
@@ -634,6 +635,63 @@ void MCPBridge::meterReadSpectral(const juce::String& meterAction, const juce::O
     if (json.endsWithChar('}')) json = json.dropLastCharacters(1) + diag + soundField + "}";
     sendReply("/meter/read_spectral/reply/" + correlationId, json);
     return;
+}
+
+// ai.ear (night item 8): `/meter/ear <corrId> [listenMs]` (capability ear_bands). Switches the ears on for listenMs (default
+// 10 s, 0..30 s; 0 = only read) and answers the newest band frame of the FINAL output, one JSON arg. "measured" only for a
+// frame younger than 1 s: right after a switch-on the first frame comes ~100 ms later (the server asks again).
+void MCPBridge::meterEar(const juce::String& meterAction, const juce::OSCMessage& msg)
+{
+    juce::ignoreUnused(meterAction);
+    juce::String const correlationId = msg.size() > 0 ? getArgString(msg[0]) : juce::String("0");
+    if (!processor) {
+        sendReply("/meter/ear/error/" + correlationId, juce::String("error: no processor"));
+        return;
+    }
+    int listenMs = 10000;
+    if (msg.size() > 1) {
+        auto const& a = msg[1];
+        auto const text = getArgString(a).trim();
+        bool const numeric = a.isInt32() || a.isFloat32() || (text.isNotEmpty() && text.containsOnly("0123456789."));
+        double const asked = a.isInt32() ? a.getInt32() : a.isFloat32() ? a.getFloat32() : text.getDoubleValue();
+        if (!numeric || !std::isfinite(asked) || asked < 0.0) {
+            sendReply("/meter/ear/error/" + correlationId, juce::String("error: listenMs must be 0..30000"));
+            return;
+        }
+        listenMs = static_cast<int>(std::min(asked, 30000.0));
+    }
+    auto& session = processor->getMcp()->session;
+    auto const now = mcpAskNowMs(); // steady, the pump's clock
+    if (listenMs > 0) {
+        auto const until = now + listenMs;
+        auto prev = session.earServerUntilMs.load(std::memory_order_acquire);
+        while (until > prev && !session.earServerUntilMs.compare_exchange_weak(prev, until, std::memory_order_acq_rel)) {}
+        session.ear.want(mcp::ear::EarBands::Who::server, true); // at once: the pump would wait up to 100 ms
+    }
+    bool const widget = earWidgetBound.load(std::memory_order_relaxed);
+    bool const listening = session.ear.isEnabled();
+    mcp::ear::Frame frame;
+    bool const have = session.ear.latest(frame);
+    std::int64_t const age = have ? mcp::ear::ageMs(frame.atMs, juce::Time::getMillisecondCounter()) : -1;
+    bool const measured = have && age <= mcp::ear::kFreshMs;
+    auto const db = [](float v) { return juce::String(v, 1); };
+    juce::String json = "{\"source\":\"master\",\"measured\":" + juce::String(measured ? "true" : "false")
+        + ",\"frame\":" + juce::String(have ? static_cast<juce::int64>(frame.number) : 0)
+        + ",\"ageMs\":" + (have ? juce::String(age) : juce::String("null"))
+        + ",\"windowMs\":" + juce::String(mcp::ear::kWindowMs)
+        + ",\"listening\":" + (listening ? "true" : "false")
+        + ",\"widget\":" + (widget ? "true" : "false");
+    if (have) {
+        json += ",\"peakDb\":" + db(frame.peakDb) + ",\"rmsDb\":" + db(frame.rmsDb) + ",\"bands\":[";
+        for (int b = 0; b < mcp::ear::kBands; ++b) {
+            if (b) json += ",";
+            json += "{\"hz\":" + juce::String(static_cast<int>(mcp::ear::kCentresHz[static_cast<std::size_t>(b)]))
+                + ",\"db\":" + db(frame.bandDb[static_cast<std::size_t>(b)]) + "}";
+        }
+        json += "]";
+    }
+    json += "}";
+    sendReply("/meter/ear/reply/" + correlationId, json);
 }
 
 void MCPBridge::meterMaster(const juce::String& meterAction, const juce::OSCMessage& msg)

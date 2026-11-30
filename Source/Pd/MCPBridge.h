@@ -503,6 +503,10 @@ public:
     // until stop). The pump (message thread, every 50 ms) sends each queued ask as /pd/widget_ask
     // <ask|hello> <canvas> <widget> <rev> and posts refused asks as one Pd console line.
     void pumpWidgetAsks();
+    // ai.ear (night item 8, Source/Mcp/McpEarBands.h): the ask pump's last step, at most every 100 ms. Under the Pd lock it
+    // switches the ears on while something is bound to `ai-ear` (a widget) or the server's /meter/ear listen time runs, and
+    // sends each NEW frame there as `bands <frame> <peakDb> <rmsDb> <b1..b8>` (dBFS, 63 Hz .. 8 kHz). Message thread.
+    void pumpEar();
     // Fork night C (Source/Mcp/McpThingDrag.h, docs/mcp-bridge/THING-DRAG.md): a widget hands PlugData a THING to drag (`ai-drag start ...`,
     // bound with `ai-ask`). pumpThingDrags (the ask pump's first step) hands each start to the GUI (McpGuiHost::startThingDrag) and answers a
     // start nobody can take with `dragged <source> <kind> <id> none` on `ai-drop`. deliverThingDrop (message thread, the GUI at the release):
@@ -886,6 +890,10 @@ private:
     // Proof3 3c: the `ai-ask` receiver. bind/unbind take the Pd lock themselves (McpHost::PdLockScope; plugdata's
     // lock is a recursive CriticalSection). Idempotent.
     std::unique_ptr<McpWidgetAskState> widgetAsk;
+    // ai.ear: the pump's own state (message thread), and whether a widget listened at the last pump (read by /meter/ear).
+    std::int64_t earLastPumpMs { 0 };
+    std::uint32_t earLastSentFrame { 0 };
+    std::atomic<bool> earWidgetBound { false };
     std::function<bool(mcp::drag::Start const&)> thingDragSinkForTests; // fork night C
     void bindWidgetAsk();
     void unbindWidgetAsk();
