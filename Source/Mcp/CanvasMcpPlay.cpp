@@ -283,7 +283,6 @@ bool mcp::luaMouse(LuaMouse kind, ObjectBase& box, juce::MouseEvent const& e)
             }
             auto const at = o->cnv->getLocalPoint(nullptr, e.getScreenPosition().toFloat());
             if (press.handle.drag(at.x, at.y) == mcp::play::HandleStep::Move) {
-                o->isObjectMouseActive = true; // a synchronise mid-move must not snap it back (Object::updateBounds; review M3)
                 o->setTopLeftPosition(press.moveFrom + juce::Point<int>(juce::roundToInt(press.handle.offsetX()), juce::roundToInt(press.handle.offsetY())));
             }
             return true;
@@ -301,7 +300,6 @@ bool mcp::luaMouse(LuaMouse kind, ObjectBase& box, juce::MouseEvent const& e)
             auto* o = press.moving.getComponent();
             auto const at = o && o->cnv ? o->cnv->getLocalPoint(nullptr, e.getScreenPosition().toFloat()) : juce::Point<float>();
             auto const step = press.handle.up(at.x, at.y);
-            if (o) o->isObjectMouseActive = false;
             if (step == mcp::play::HandleStep::Click && press.pressEvent && press.box.getComponent() == &box) {
                 // the press was a click: the widget gets it now, press then release (a button in the strip still works)
                 auto const down = *press.pressEvent;
@@ -559,7 +557,6 @@ void CanvasMcpLayer::playCanvasGone()
     if (press.ghostCanvas.getComponent() == &canvas)
         press.ghostCanvas = nullptr;
     if (auto* o = press.moving.getComponent(); o && o->cnv == &canvas) {
-        o->isObjectMouseActive = false;
         press.handle.cancel();
         press.moving = nullptr;
         press.pressEvent.reset();

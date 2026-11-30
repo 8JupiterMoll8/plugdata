@@ -147,6 +147,8 @@ end
 - No fly-back or landing blink animation (v57 "the place it lands blinks once"): the widget can blink its own spot on `drop` / `dragged`.
 - A widget inside a NON graph-on-parent wrapper is not a target (its address is the wrapper's: nobody matches, `none`).
 - Escape does not cancel a drag yet; letting go on the glass does.
+- A canvas synchronise in the middle of a strip move (an AI build) puts the box back where Pd has it until the next drag step; the release
+  still lands it at the offset she dragged (Object::isObjectMouseActive is private upstream: no hook spent on it).
 - Trust: any pd-lua box that holds the mouse may start a drag, and any object in the process may say `took`; this is in-process trust,
   like `ai-ask`. Nothing of it reaches the AI.
 - A start that arrives (50 ms pump) after she let go and pressed the SAME widget again binds to the new press (it is matched by address

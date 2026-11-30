@@ -4327,7 +4327,7 @@ void MCPBridge::pumpThingDrags()
     if (!widgetAsk || !processor) return;
     auto& drag = widgetAsk->drag;
     mcp::drag::Start start;
-    for (int n = 0; n < mcp::drag::kQueueSlots && drag.queue.pop(start); ++n) { // bounded: a source that starts again from its `none` waits a tick
+    for (int popped = 0; popped < mcp::drag::kQueueSlots && drag.queue.pop(start); ++popped) { // bounded: a source that starts again from its `none` waits a tick
         bool const armed = thingDragSinkForTests ? thingDragSinkForTests(start) : processor->getMcp()->gui().startThingDrag(start);
         if (armed) continue;
         mcp::drag::OutAtom words[mcp::drag::kMaxOutAtoms];
