@@ -171,6 +171,13 @@ void MCPBridge::handleChatDomain(const juce::String& action, const juce::OSCMess
             setWidgetStateWatch(word == "on");
         return;
     }
+    // /chat/cards <json> (capability toy_box, Source/Mcp/McpToyBox.h): the server's spell cards for the Copilot panel's toy box. State only:
+    // nothing is posted to the chat. A verb of the chat domain like /chat/lane (no table row, no schema row); a message with no string is ignored.
+    if (action == "cards") {
+        if (msg.size() >= 1 && msg[0].isString())
+            setToyCards(msg[0].getString().toStdString());
+        return;
+    }
     // /chat/msg <role> <text> [<mark>]: the optional third word is what the turn's tool results proved for an AI answer
     // ("changed=4 measured=-18.0", "explained"; the server's services/talk-mark.ts, parsed by McpCopilotTalk.h). An older server
     // sends two arguments, and an older fork reads two: both keep working.

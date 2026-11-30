@@ -609,6 +609,12 @@ bool CanvasMcpLayer::handleNoteClick(Point<int> canvasPt)
                 showPillToolsMenu();
                 return true;
             }
+            // the toy box's spell chip: a click takes the card out (the box keeps it: drag it again)
+            if (mcpTalkLayout.spellW > 0.0f && relX >= static_cast<int>(mcpTalkLayout.spellX)
+                && relX < static_cast<int>(mcpTalkLayout.spellX + mcpTalkLayout.spellW)) {
+                clearPillSpell();
+                return true;
+            }
             if (mcpTalkLayout.hasLane) {
                 int const laneX = panel.getX() + static_cast<int>(mcpTalkLayout.laneX);
                 juce::Rectangle<int> const lane(laneX, panel.getCentreY() - 8, pillLaneChipW - 6, 16);

@@ -4240,7 +4240,32 @@ void MCPBridge::sendLens(const juce::String& lens)
     sender.send(msg);
 }
 
-void MCPBridge::sendSelectionPrompt(const juce::String& promptText, const juce::StringArray& targetTempIds, bool queue)
+std::vector<mcp::toybox::Card> MCPBridge::getToyCards() const
+{
+    std::lock_guard<std::mutex> lock(toyLock);
+    return toyCards;
+}
+
+void MCPBridge::setToyCards(std::string_view json)
+{
+    auto parsed = mcp::toybox::parseCards(json);
+    if (parsed.ok) {
+        {
+            std::lock_guard<std::mutex> lock(toyLock);
+            toyCards = std::move(parsed.cards);
+        }
+        toyRev.fetch_add(1, std::memory_order_acq_rel);
+    }
+    if (!parsed.problems.empty() && processor) {
+        juce::StringArray lines;
+        for (auto const& p : parsed.problems)
+            lines.add(juce::String::fromUTF8(p.c_str()));
+        auto const text = lines.joinIntoString("\n");
+        postMessage([p = processor, text] { p->logWarning(text); });
+    }
+}
+
+void MCPBridge::sendSelectionPrompt(const juce::String& promptText, const juce::StringArray& targetTempIds, bool queue, const juce::String& chipsJson)
 {
     if (!canReply()) return;
 
@@ -4255,6 +4280,10 @@ void MCPBridge::sendSelectionPrompt(const juce::String& promptText, const juce::
     msg.addArgument(static_cast<int>(targetTempIds.size()));
     for (auto const& id : targetTempIds) {
         msg.addArgument(id);
+    }
+    if (chipsJson.isNotEmpty()) {
+        msg.addArgument(juce::String("chips"));
+        msg.addArgument(chipsJson);
     }
     sender.send(msg);
 }

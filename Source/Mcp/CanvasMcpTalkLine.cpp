@@ -431,7 +431,8 @@ void CanvasMcpLayer::layoutTalkLine(int pillW, SmallArray<Object*> const& select
         mcpTalkChip = juce::String::fromUTF8(mcp::selectionChipLabel(static_cast<std::size_t>(selected.size()), first).c_str());
     }
     float const chipTextW = mcpTalkChip.isEmpty() ? 0.0f : textWidthOf(kBold, mcp::kTalkChipTextPx, mcpTalkChip);
-    mcpTalkLayout = mcp::talkLineLayout(static_cast<float>(pillW), chipTextW, static_cast<float>(pillLaneChipW - 6));
+    float const spellTextW = mcpPillSpell.isEmpty() ? 0.0f : textWidthOf(kBold, mcp::kTalkChipTextPx, mcpPillSpell); // the toy box's card
+    mcpTalkLayout = mcp::talkLineLayout(static_cast<float>(pillW), chipTextW, static_cast<float>(pillLaneChipW - 6), spellTextW);
 }
 
 void CanvasMcpLayer::paintTalkLine(NVGcontext* nvg, juce::Rectangle<int> panel, bool deepLane)
@@ -473,6 +474,29 @@ void CanvasMcpLayer::paintTalkLine(NVGcontext* nvg, juce::Rectangle<int> panel, 
         float const cy = midY - mcp::kTalkChipH * 0.5f;
         roundRect(nvg, x0 + L.chipX, cy, L.chipW, mcp::kTalkChipH, mcp::kTalkChipH * 0.5f, mcp::aiYellow, mcp::aiInk, 1.0f);
         text(nvg, kBold, mcp::kTalkChipTextPx, x0 + L.chipX + mcp::kTalkChipPadX, midY + 0.5f, mcpTalkChip, mcpai::colour(mcp::aiInk));
+    }
+
+    // the toy box's spell chip: white, a 1.5 px ink edge, Alphi's blue square, the card's name in bold, a small x (a click takes it out)
+    if (L.spellW > 0.0f) {
+        float const cy = midY - mcp::kTalkChipH * 0.5f;
+        float const sx = x0 + L.spellX;
+        roundRect(nvg, sx, cy, L.spellW, mcp::kTalkChipH, mcp::kTalkChipH * 0.5f, kWhite, mcp::aiInk, 1.5f);
+        float const mx = sx + mcp::kTalkChipPadX;
+        nanovg::nvgBeginPath(nvg);
+        nanovg::nvgRect(nvg, mx, midY - mcp::kTalkSpellMark * 0.5f, mcp::kTalkSpellMark, mcp::kTalkSpellMark);
+        nanovg::nvgFillColor(nvg, mcpai::colour(mcp::aiBlue));
+        nanovg::nvgFill(nvg);
+        float const tx = mx + mcp::kTalkSpellMark + 4.0f;
+        float const xr = sx + L.spellW - mcp::kTalkChipPadX; // the x's right edge
+        float const room = std::max(0.0f, xr - mcp::kTalkSpellXW - 4.0f - tx);
+        text(nvg, kBold, mcp::kTalkChipTextPx, tx, midY + 0.5f, fitTo(kBold, mcp::kTalkChipTextPx, mcpPillSpell, room), mcpai::colour(mcp::aiInk));
+        float const xc = xr - mcp::kTalkSpellXW * 0.5f;
+        nanovg::nvgBeginPath(nvg);
+        nanovg::nvgMoveTo(nvg, xc - 3.0f, midY - 3.0f);
+        nanovg::nvgLineTo(nvg, xc + 3.0f, midY + 3.0f);
+        nanovg::nvgMoveTo(nvg, xc + 3.0f, midY - 3.0f);
+        nanovg::nvgLineTo(nvg, xc - 3.0f, midY + 3.0f);
+        mcpai::strokeOutline(nvg, mcp::aiInk, 1.5f);
     }
 
     // his last sentence while the field is empty: a blue square, "Alphi:" in blue, his words in ink (never an empty box)

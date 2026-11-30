@@ -139,11 +139,38 @@ end
 | a flask from the kitchen rack onto an ai.midi5 selection | ai.kitchen: `start <me> flask <name>` | ai.midi5: x y over selected notes -> `potion <name> selection`; `took` (the kitchen keeps its flask: a copy) |
 | a card onto the kitchen pot | ai.midi5: `start <me> card <n> ...` (payload: the card's notes if the pot needs them, <= 16 atoms; else the pot reads the card from the source's state) | ai.kitchen: x y over the pot -> the card as an ingredient; `took` |
 
-### 2.6 Not in this version
+### 2.6 The toy box: spell cards from the Copilot sidebar (plan faces-like-midi5 M1)
+
+The Copilot panel's widgets tab shows one row of SPELL CARDS above the widget cards (`Source/Sidebar/CopilotToyBox.h`). They are the MCP
+server's `data/cards.json`, sent after every handshake as `/chat/cards <json>` (capability `toy_box`, `Source/Mcp/McpToyBox.h`); the fork
+keeps no list of its own. A click shows a card's one line. A card dragged out is a thing like a widget's, with two differences: no pd-lua box
+holds the mouse (the panel's card does, `Source/Mcp/McpToyDrag.h`), and its source is the box's own address `70b0c5` (no Pd object):
+
+```
+drop    <target> spell <name> <x> <y> 70b0c5          a card let go on an ai.* widget
+dragged 70b0c5 spell <name> taken <target> | none     (nobody listens for 70b0c5: the card stays in the box either way, v57 "it copies")
+```
+
+A widget that takes a spell (the kit block, ai.midi5: anywhere on the face) answers `took <me> 70b0c5`, puts a spell chip in its talk line
+and sends the frame `spell <name>` with its state until the chip's x takes it out; the server reads it and the listener line says which skill
+the card plays. A card let go on a Pd box (it becomes the selection) or inside the frame of the selection opens the selection pill there with
+the spell chip (white, Alphi's blue square, the name; a click takes it out); Enter sends the words, or `play the card <name>` with none typed,
+and `chips [{"kind":"spell","name":"<name>"}]` after the ids on `/pd/ui/prompt` (the server sends a played card down the deep lane). On a
+canvas in Run the pill opens only while Play holds. Anywhere else nothing happens.
+
+```lua
+-- a widget that takes spells (inside its ai-drop handler, as 2.3):
+if kind == "spell" and type(id) == "string" and id:match("^[a-z][a-z0-9%-]*$") and #id <= 32 then
+  self.spell = id                                              -- its chip in the talk line, `spell <id>` in its state
+  pd.send("ai-drag", "list", { "took", self:object_id(), source })
+end
+```
+
+### 2.7 Not in this version
 
 - No `hover` words to the target while the thing is over it (PlugData draws the yellow ring on the whole widget; the spot inside is the
   target's decision at the drop).
-- Drops onto the floating pill on Pd objects, onto the idea tab ("the wall", v57) or between windows: `none`.
+- A widget's own thing let go onto the floating pill on Pd objects, onto the idea tab ("the wall", v57) or between windows: `none`.
 - No fly-back or landing blink animation (v57 "the place it lands blinks once"): the widget can blink its own spot on `drop` / `dragged`.
 - A widget inside a NON graph-on-parent wrapper is not a target (its address is the wrapper's: nobody matches, `none`).
 - Escape does not cancel a drag yet; letting go on the glass does.

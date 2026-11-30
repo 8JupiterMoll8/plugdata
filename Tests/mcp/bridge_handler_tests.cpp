@@ -7887,6 +7887,68 @@ void runPillLaneCases(Harness& h, MCPBridge& bridge)
     bridge.setPillDeepLane(false); // later cases start from quick again
 }
 
+// The toy box (capability toy_box, Source/Mcp/McpToyBox.h): `/chat/cards <json>` keeps the server's spell cards (state only: no chat line); a
+// text that is no cards object keeps the old ones and is one console line; the pill's spell chip goes out as `chips <json>` after the ids.
+void runToyBoxCases(Harness& h, PluginProcessor& processor, MCPBridge& bridge)
+{
+    std::printf("toy box (toy_box): /chat/cards, the pill's spell chips\n");
+    CHECK(hasCap(h, "toy_box", "tb0"));
+    std::mutex mutex;
+    int chatLines = 0;
+    int owner = 0;
+    bridge.addChatListener(&owner, [&](juce::String const&, juce::String const&) {
+        std::lock_guard<std::mutex> lock(mutex);
+        ++chatLines;
+    });
+    auto const revMoved = [&](unsigned from) {
+        for (int waited = 0; waited < 2000; waited += 10) {
+            if (bridge.toyCardsRevision() != from) return true;
+            sleepMs(10);
+        }
+        return false;
+    };
+    unsigned const rev0 = bridge.toyCardsRevision();
+    h.fire("/chat/cards", { juce::String(R"({"version":1,"cards":[{"name":"chance","title":"chance","line":"a small surprise","sigil":"dice"},)"
+                                         R"({"name":"space","title":"space","line":"a room after your sound","sigil":"rings"},)"
+                                         R"({"name":"Bad","title":"x","line":"y","sigil":"z"}]})") });
+    CHECK(revMoved(rev0));
+    auto cards = bridge.getToyCards();
+    CHECK(cards.size() == 2);
+    if (cards.size() == 2) CHECK(cards[0].name == "chance" && cards[1].sigil == "rings" && cards[1].line == "a room after your sound");
+
+    // garbage keeps the cards (and says so on the console)
+    uint64_t const before = processor.getMcp()->consoleSeqNow();
+    unsigned const rev1 = bridge.toyCardsRevision();
+    h.fire("/chat/cards", { juce::String("{not json") });
+    h.fire("/chat/cards", { 3 });
+    h.fire("/chat/cards", {});
+    CHECK(consoleHas(processor.getMcp(), before, "toy box:", 2000));
+    CHECK(bridge.toyCardsRevision() == rev1);
+    CHECK(bridge.getToyCards().size() == 2);
+
+    // an empty list is a good list: the box empties
+    h.fire("/chat/cards", { juce::String(R"({"version":1,"cards":[]})") });
+    CHECK(revMoved(rev1));
+    CHECK(bridge.getToyCards().empty());
+    sleepMs(200);
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        CHECK(chatLines == 0); // the cards are state only: no chat line
+    }
+
+    // the pill's spell chip: `chips <json>` after the ids; without it the message is as before
+    h.replies.clear();
+    bridge.sendSelectionPrompt("play the card space", juce::StringArray { "osc_1" }, false, juce::String(mcp::toybox::spellChipsJson("space")));
+    auto withChips = h.replies.waitFor("/pd/ui/prompt", 2000);
+    CHECK(withChips && withChips->args.size() == 6 && withChips->str(0) == "play the card space" && withChips->num(2) == 1 && withChips->str(3) == "osc_1"
+        && withChips->str(4) == "chips" && withChips->str(5) == R"([{"kind":"spell","name":"space"}])");
+    h.replies.clear();
+    bridge.sendSelectionPrompt("brighter", juce::StringArray { "osc_1" }, false);
+    auto plain = h.replies.waitFor("/pd/ui/prompt", 2000);
+    CHECK(plain && plain->args.size() == 4);
+    bridge.removeChatListener(&owner);
+}
+
 void runAlphiSayCases(Harness& h, PluginProcessor& processor)
 {
     std::printf("Alphi says (alphi drop 1 W)\n");
@@ -9054,6 +9116,29 @@ void runThingDragCases(PluginProcessor& processor, MCPBridge& bridge)
     }
     CHECK(seenNow().empty());
 
+    // 7. The toy box (Source/Mcp/McpToyBox.h): a spell card is a thing of source 70b0c5 (no Pd object); a widget that takes it says `took`
+    //    with that source, so the box hears `taken` (and keeps its card: a copy).
+    mcp::drag::Start card;
+    CHECK(mcp::toybox::spellStart(mcp::toybox::Card { "space", "space", "a room", "rings" }, card));
+    {
+        std::lock_guard<std::mutex> g(lock);
+        answerTook = true;
+    }
+    clear();
+    CHECK(bridge.deliverThingDrop(card, 0x7f00, 5.2, 6.0));
+    {
+        auto const lines = seenNow();
+        CHECK(lines.size() == 2);
+        if (lines.size() == 2) {
+            CHECK(lines[0] == "list drop 7f00 spell space 5 6 70b0c5");
+            CHECK(lines[1] == "list dragged 70b0c5 spell space taken 7f00");
+        }
+    }
+    {
+        std::lock_guard<std::mutex> g(lock);
+        answerTook = false;
+    }
+
     bridge.setThingDragSinkForTests({});
     CHECK(host->pdWait([&] {
         pd_unbind(&probe->ob_pd, gensym("ai-drop"));
@@ -9474,6 +9559,7 @@ int main()
             runEarCases(harness, processor);
             runChatListenerCases(harness, *bridge);
             runPillLaneCases(harness, *bridge);
+            runToyBoxCases(harness, processor, *bridge);
             runLimiterPatchCases(processor);
             runVolumeGuardCases(processor);
             runIndexRefCases(harness, processor);

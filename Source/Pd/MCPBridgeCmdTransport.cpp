@@ -444,6 +444,9 @@ std::vector<std::string> MCPBridge::capabilityList() const
         // The pill's QUICK / DEEP chip: the server pushes its sticky lane as /chat/lane <deep|quick>; the chip's click
         // is sent back as the lane word on /pd/ui/prompt (the words the artist can type), so chip and word agree.
         "pill_lane",
+        // The toy box (Source/Mcp/McpToyBox.h): the server sends its spell cards as /chat/cards <json>; the Copilot panel shows them as one row,
+        // a card dragged onto a widget is the thing drag's `spell` (source 70b0c5), onto a selection the pill's `chips [{"kind":"spell",...}]`.
+        "toy_box",
         // Thread phase 2, live widget history (Source/Mcp/McpWidgetState.h): a receiver on each ai.* widget's state name; the server's
         // `/chat/widget_watch on` switches it on, then a widget quiet for 1 s with a new rev is one /pd/widget_ask event of kind `state`
         // (<state> main <widget> <rev>). Also: ai.midi's send carries its source on /pd/ui/prompt (see MCPBridge::sendMidiTakePrompt).

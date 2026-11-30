@@ -264,6 +264,7 @@ constexpr std::size_t kTalkChipChars = 20;
 
 struct TalkLineLayout {
     float chipX = 0, chipW = 0; // chipW 0: no chip
+    float spellX = 0, spellW = 0; // the toy box's spell chip after it (McpToyBox.h); spellW 0: none. A click on it takes it out
     float textX = 0;            // the words (the field, or Alphi's sentence) start here
     float textRight = 0;        // ... and end here (before the lane chip)
     float laneX = 0;            // the quick / deep chip
@@ -274,8 +275,11 @@ struct TalkLineLayout {
 // `w`: the pill's width; `chipTextW`: the subject label's measured width (0 = no chip); `laneW`: the quick / deep chip's width.
 constexpr float kTalkLaneMinW = 260.0f;  // narrower: no quick / deep chip
 constexpr float kTalkEnterMinW = 160.0f; // narrower: no Enter keycap (Enter on the keyboard still sends)
+constexpr float kTalkSpellMark = 9.0f;   // the spell chip: Alphi's blue square, its name, a small x
+constexpr float kTalkSpellXW = 9.0f;
 
-inline TalkLineLayout talkLineLayout(float w, float chipTextW, float laneW)
+// `spellTextW`: the spell card's name, measured (0 = no spell chip): the chip sits right after the subject chip, at most a third of the line.
+inline TalkLineLayout talkLineLayout(float w, float chipTextW, float laneW, float spellTextW = 0.0f)
 {
     TalkLineLayout l;
     l.hasEnter = w >= kTalkEnterMinW;
@@ -285,6 +289,11 @@ inline TalkLineLayout talkLineLayout(float w, float chipTextW, float laneW)
     float const maxChip = std::max(0.0f, w * 0.45f);
     if (l.chipW > maxChip) l.chipW = maxChip; // a long subject never eats the line
     l.textX = l.chipW > 0.0f ? l.chipX + l.chipW + kTalkGap : kTalkChipX;
+    if (spellTextW > 0.0f) {
+        l.spellX = l.textX;
+        l.spellW = std::min(std::max(0.0f, w / 3.0f), kTalkChipPadX + kTalkSpellMark + 4.0f + spellTextW + 4.0f + kTalkSpellXW + kTalkChipPadX);
+        l.textX = l.spellX + l.spellW + kTalkGap;
+    }
     l.enterX = l.hasEnter ? w - kTalkRightPad - kTalkEnterW : w;
     l.laneX = l.hasLane ? l.enterX - kTalkGap - laneW : l.enterX;
     float const right = l.hasLane || l.hasEnter ? l.laneX - kTalkGap : w - kTalkRightPad;

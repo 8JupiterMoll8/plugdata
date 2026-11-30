@@ -34,6 +34,7 @@
 #include "Pd/MCPBridgeAcLevel.h"  // V1 AC taps: DC blocker + AC/DC levels (JUCE-free)
 #include "Mcp/McpWidgetFocus.h"   // the widget chip -> selection pill shortcut (JUCE-free)
 #include "Mcp/McpThingDrag.h"     // fork night C: a thing dragged between widgets (JUCE-free)
+#include "Mcp/McpToyBox.h"        // the toy box: the spell cards of the Copilot sidebar (JUCE-free)
 #include "Pd/MCPBridgeSoundVerdict.h" // truth slice 2: the one sound verdict per read (JUCE-free)
 
 class PluginProcessor;
@@ -552,7 +553,9 @@ public:
     // PRD Copilot: prompt from the floating selection pill, carrying the selected
     // objects' stable tempIds (resolved in C++ — the identity source of truth) so
     // the MCP server never has to guess the selection from a stale mirror.
-    void sendSelectionPrompt(const juce::String& promptText, const juce::StringArray& targetTempIds, bool queue = false);
+    // `chipsJson` (the toy box, McpToyBox.h spellChipsJson): when set, `chips <json>` follows the ids (the server's prompt-origin.ts
+    // promptChips reads it; an older server reads exactly `count` ids and ignores it).
+    void sendSelectionPrompt(const juce::String& promptText, const juce::StringArray& targetTempIds, bool queue = false, const juce::String& chipsJson = {});
     // ai.midi's send: the same /pd/ui/prompt as sendSelectionPrompt (no selection, spawn mode, the chat echo), plus the source of the take
     // after the ids: `ai.midi <take id> <note count> <bpm>`. A server that reads it knows the send is ai.midi's without matching the words
     // (capability widget_state); an older server ignores the extra arguments and matches the words as before.
@@ -596,6 +599,12 @@ public:
     // server (sendLaneChoice). Any thread. Starts quick, like the server's first lane.
     bool isPillDeepLane() const { return pillDeepLane.load(); }
     void setPillDeepLane(bool deep) { pillDeepLane.store(deep); }
+    // The toy box (capability toy_box, Source/Mcp/McpToyBox.h): the spell cards the server sent with /chat/cards <json> (its data/cards.json),
+    // kept until the next good list; a text that is no cards object keeps the old ones. Any thread. The Copilot panel polls the revision
+    // (it changes with every good list) and copies the cards when it moved.
+    std::vector<mcp::toybox::Card> getToyCards() const;
+    unsigned toyCardsRevision() const { return toyRev.load(std::memory_order_acquire); }
+    void setToyCards(std::string_view json); // the /chat/cards handler (also the tests'); a refused text is one console line
     // The chip's click: the lane word as a pill prompt (`/pd/ui/prompt deep|quick spawn 0`), the same words the artist can
     // type. The server switches its sticky lane (and says so on the pill) and pushes the lane back. No chat line is posted.
     void sendLaneChoice(bool deep);
@@ -989,6 +998,9 @@ private:
 
     std::atomic<bool> shuttingDown { false };
     std::atomic<bool> pillDeepLane { false };
+    mutable std::mutex toyLock;
+    std::vector<mcp::toybox::Card> toyCards; // under toyLock
+    std::atomic<unsigned> toyRev { 0 };
     juce::ThreadPool jobPool { 2 }; // P3.4 S8: offline render, voice analysis
 
     // Plan 3 P3.4 S1: the network thread only posts; every command runs here, one at a time, in arrival

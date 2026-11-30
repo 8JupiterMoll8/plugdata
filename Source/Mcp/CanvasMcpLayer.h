@@ -469,7 +469,7 @@ public:
     // a native popup of neutral capabilities. Never shown unless asked.
     void showPillToolsMenu();
     void showPillLensesMenu();
-    void sendPillPrompt(const juce::String& prompt, bool queueForChat = false);
+    void sendPillPrompt(const juce::String& prompt, bool queueForChat = false, const juce::String& chipsJson = {});
     juce::String mcpActiveLens; // "" = free / no lens
     juce::Rectangle<int> mcpSelectionPillFrame; // full visual panel (LED + field + send)
     int mcpPillDrawerMode = 0; // 0 = closed, 1 = lenses, 2 = tools, 3 = smart palette
@@ -674,6 +674,14 @@ public:
     } mcpPlayBand;
     // The selection came from a Play band: the pill may show on this locked canvas (updateSelectionPill), and when it closes the selection goes.
     bool mcpPlaySelect = false;
+
+    // ── The toy box (plan faces-like-midi5 M1; McpToyBox.h, McpToyDrag.h): a spell card let go on a Pd box or inside the selection's frame ──
+    // opens the selection pill there with the SPELL CHIP after the subject chip (white, Alphi's blue square, the card's name, an x; a click on
+    // it takes it out). Enter sends the words (none typed: "play the card <name>") with `chips [{"kind":"spell","name":...}]` after the ids;
+    // the chip goes with every close of the pill. On a canvas in Run the pill opens only while Play holds (as the band's). True = it opened.
+    bool openSpellPill(juce::String const& name, juce::Point<int> screen);
+    void clearPillSpell();
+    juce::String mcpPillSpell; // the card's name in the pill ("" = none)
 
 private:
     void renderSketchOverlay(NVGcontext* nvg);

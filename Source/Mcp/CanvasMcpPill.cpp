@@ -252,6 +252,7 @@ void CanvasMcpLayer::hideSelectionPill()
     mcpPillDrawerMode = 0;
     mcpPillDrawerFrame = {};
     mcpPaletteFrame = {};
+    mcpPillSpell = {}; // the toy box's card goes with the pill: nothing waits unseen
     if (mcpSelectionPill && mcpSelectionPill->isVisible()) {
         mcpSelectionPill->setVisible(false);
         repaintCanvasView();
@@ -417,10 +418,16 @@ void CanvasMcpLayer::submitSelectionPill(bool queueForChat)
     // What Enter means (McpWidgetFocus.h): text = a normal pill message; no text and exactly one ai.* widget selected = "complete it" (the widget
     // is told to ask, as its chip did before the pill); anything else just closes.
     auto const selected = canvas.getSelectionOfType<Object>();
+    // The toy box: a spell chip in the pill is an ask of its own, words or none (McpToyBox.h promptFor), with the card as its chip.
+    auto const spellName = mcpPillSpell.toStdString();
+    auto const spellChips = juce::String(mcp::toybox::spellChipsJson(spellName));
+    bool const spell = spellChips.isNotEmpty() && !selected.empty();
     mcp::WidgetPillTarget widgetTarget;
-    if (prompt.isEmpty())
+    if (prompt.isEmpty() && !spell)
         widgetTarget = selectedWidgetTarget(selected);
-    auto const outcome = mcp::pillAction(mcp::PillKey::Enter, prompt.isEmpty(), static_cast<int>(selected.size()), widgetTarget.valid());
+    auto const outcome = spell ? mcp::PillOutcome::SendPrompt
+                               : mcp::pillAction(mcp::PillKey::Enter, prompt.isEmpty(), static_cast<int>(selected.size()), widgetTarget.valid());
+    auto const words = spell ? juce::String(mcp::toybox::promptFor(prompt.toStdString(), spellName)) : prompt;
     if (outcome == mcp::PillOutcome::CompleteWidget && canvas.pd) {
         auto* bridge = canvas.pd->getMcp()->getMCPBridge();
         if (!bridge || !bridge->askWidget(widgetTarget))
@@ -459,7 +466,7 @@ void CanvasMcpLayer::submitSelectionPill(bool queueForChat)
         // "hsl +2"). The /chat/msg echo of this prompt is dropped by the talk list's duplicate rule.
         if (canvas.editor) {
             if (auto* cp = canvas.editor->getCopilotPanel()) {
-                cp->addArtistLine(prompt, CopilotPanel::contextOfSelection(selected));
+                cp->addArtistLine(words, CopilotPanel::contextOfSelection(selected));
             }
         }
 
@@ -469,7 +476,7 @@ void CanvasMcpLayer::submitSelectionPill(bool queueForChat)
         auto* laneBridge = canvas.pd->getMcp()->getMCPBridge();
         if (laneBridge != nullptr && laneBridge->isRunning())
             armAfterAnswer(selected); // fork night A: his next line shows what he did, beside this selection (only when the prompt can go out)
-        sendPillPrompt(prompt, queueForChat || (laneBridge != nullptr && laneBridge->isPillDeepLane()));
+        sendPillPrompt(words, queueForChat || (laneBridge != nullptr && laneBridge->isPillDeepLane()), spell ? spellChips : juce::String());
         mcpSelectionPill->setText(juce::String(), false);
     }
 
@@ -718,7 +725,7 @@ void CanvasMcpLayer::triggerPaletteItem(int index)
     }
 }
 
-void CanvasMcpLayer::sendPillPrompt(const juce::String& prompt, bool queueForChat)
+void CanvasMcpLayer::sendPillPrompt(const juce::String& prompt, bool queueForChat, const juce::String& chipsJson)
 {
     if (prompt.isEmpty() || !canvas.pd) return;
     juce::StringArray targetIds;
@@ -733,7 +740,7 @@ void CanvasMcpLayer::sendPillPrompt(const juce::String& prompt, bool queueForCha
             if (tid.isNotEmpty()) targetIds.add(tid);
         }
     }
-    if (auto* br = canvas.pd->getMcp()->getMCPBridge()) br->sendSelectionPrompt(prompt, targetIds, queueForChat);
+    if (auto* br = canvas.pd->getMcp()->getMCPBridge()) br->sendSelectionPrompt(prompt, targetIds, queueForChat, chipsJson);
 }
 
 // ── The pill's answer line (McpPillAnswer.h) ─────────────────────────────────────────────────────────────────────────

@@ -16,6 +16,9 @@
 //  - A widget's thing (`ai-drag start`, armed by mcp::armThingDrag from the bridge's pump): the widget gets no more mouse_drag, a ghost card
 //    follows the pointer, the ai.* widget under it gets a yellow ring; at the release the bridge says `drop` / `dragged` on `ai-drop`
 //    (MCPBridge::deliverThingDrop), then the widget gets its own mouse_up as usual.
+//  - The toy box's card (McpToyDrag.h, plan faces-like-midi5 M1): the same ghost and ring, started by the Copilot panel's card (no pd-lua box
+//    holds the mouse: `press.toy`); at the release a widget hears `drop ... spell <name> ... 70b0c5`, a Pd box or the selection gets the pill
+//    with the spell chip (CanvasMcpLayer::openSpellPill).
 
 #include <cmath>
 #include <cstring>
@@ -30,6 +33,8 @@
 #include "Mcp/McpLuaMouse.h"
 #include "Mcp/McpPlayMode.h"
 #include "Mcp/McpThingDrag.h"
+#include "Mcp/McpToyBox.h"
+#include "Mcp/McpToyDrag.h"
 #include "Canvas.h"
 #include "Object.h"
 #include "Connection.h"
@@ -64,6 +69,7 @@ struct PlayPress {
     juce::Component::SafePointer<Canvas> ghostCanvas; // the canvas the ghost is drawn on (the one under the pointer, else the source's)
     juce::Point<float> ghostAt;                       // the pointer in ghostCanvas's coordinates
     SafeBox hover;                                    // the ai.* widget under the pointer
+    bool toy = false;                                 // the thing is a card of the toy box (no box holds the mouse: the panel's card does)
 };
 
 PlayPress press;
@@ -160,6 +166,7 @@ void endThing()
 {
     repaintGhost();
     press.armed = false;
+    press.toy = false;
     press.ghostCanvas = nullptr;
     press.hover = nullptr;
     press.label[0] = 0;
@@ -349,6 +356,115 @@ bool mcp::armThingDrag(PluginProcessor& processor, drag::Start const& start)
     drag::ghostLabel(start, press.label, sizeof(press.label));
     followThing(press.screenAt);
     return true;
+}
+
+// ── The toy box's drag (McpToyDrag.h): the Copilot panel's card holds the mouse and reports the pointer ─────────────────────────────────
+void mcp::toyDragMove(PluginProcessor& processor, drag::Start const& start, juce::Point<int> screen)
+{
+    juce::ignoreUnused(processor);
+    if (!press.armed || !press.toy) {
+        if (press.handle.holding()) return; // (one mouse: a strip move cannot run now; never two drags)
+        if (press.armed) endThing();
+        press.box = nullptr;
+        press.ptr = 0;
+        press.armed = true;
+        press.toy = true;
+        press.start = start;
+        drag::ghostLabel(start, press.label, sizeof(press.label));
+    }
+    press.screenAt = screen;
+    followThing(screen);
+}
+
+bool mcp::toyDragDrop(PluginProcessor& processor, juce::Point<int> screen)
+{
+    if (!press.armed || !press.toy) return false;
+    press.screenAt = screen;
+    Canvas* under = nullptr;
+    auto* target = aiWidgetAt(screen, under);
+    auto const start = press.start;
+    endThing();
+    if (target) {
+        if (target->pd != &processor || !processor.getMcp()) return false;
+        auto* bridge = processor.getMcp()->getMCPBridge();
+        if (!bridge) return false;
+        auto const local = target->getLocalPoint(nullptr, screen.toFloat());
+        return bridge->deliverThingDrop(start, addressOf(target), local.x, local.y); // the card stays in the box: nothing comes back to it
+    }
+    if (!under || under->pd != &processor || start.id.isFloat) return false;
+    return under->getMcpLayer().openSpellPill(juce::String::fromUTF8(start.id.sym), screen);
+}
+
+void mcp::toyDragCancel()
+{
+    if (press.armed && press.toy) endThing();
+}
+
+// A card let go on this canvas, not on a widget (McpToyBox.h dropOn): a box or the selection's frame opens the pill with the spell chip.
+bool CanvasMcpLayer::openSpellPill(juce::String const& name, juce::Point<int> screen)
+{
+    if (canvas.isGraph || getValue<bool>(canvas.presentationMode) || mcp::toybox::spellChipsJson(name.toStdString()).empty())
+        return false;
+    bool const locked = getValue<bool>(canvas.locked);
+    if (locked && !playActive())
+        return false; // Run without Play: no pill opens on a locked canvas (the band's rule)
+    auto const pos = canvas.getLocalPoint(nullptr, screen.toFloat());
+    Object* box = nullptr;
+    for (int i = static_cast<int>(canvas.objects.size()) - 1; i >= 0; --i) {
+        auto* o = canvas.objects[i];
+        if (o && o->getBounds().reduced(Object::margin).toFloat().contains(pos)) {
+            box = o;
+            break;
+        }
+    }
+    auto const selected = canvas.getSelectionOfType<Object>();
+    bool boxSelected = false;
+    juce::Rectangle<float> frame;
+    for (auto* o : selected) {
+        if (!o) continue;
+        boxSelected = boxSelected || o == box;
+        auto const b = o->getBounds().reduced(Object::margin).toFloat();
+        frame = frame.isEmpty() ? b : frame.getUnion(b);
+    }
+    auto const where = mcp::toybox::dropOn(false, box != nullptr, boxSelected, !frame.isEmpty() && frame.expanded(6.0f).contains(pos));
+    if (where == mcp::toybox::DropOn::Nothing)
+        return false;
+    if (where == mcp::toybox::DropOn::Box) {
+        canvas.deselectAll();
+        canvas.setSelected(box, true, false);
+        if (canvas.editor) canvas.editor->updateCommandStatus();
+    }
+    bool const setPlay = locked && !mcpPlaySelect;
+    if (locked) mcpPlaySelect = true; // the pill may show on this locked canvas, and the selection goes when it closes (as a band's)
+    mcpPillRequested = true;
+    mcpSelectionPillHideUntil = 0;
+    mcpPillSketchMode = false;
+    mcpPillDrawerMode = 0;
+    mcpPillSpell = name;
+    updateSelectionPill();
+    if (mcpSelectionPill && mcpSelectionPill->isVisible()) {
+        mcpSelectionPill->grabKeyboardFocus();
+        repaintCanvasView();
+        return true;
+    }
+    // no pill could open (a box is being typed in): nothing waits unseen, no selection lingers in Run
+    mcpPillSpell = {};
+    if (setPlay) {
+        mcpPlaySelect = false;
+        canvas.deselectAll();
+    }
+    repaintCanvasView();
+    return false;
+}
+
+void CanvasMcpLayer::clearPillSpell()
+{
+    if (mcpPillSpell.isEmpty()) return;
+    mcpPillSpell = {};
+    updateSelectionPill(); // the words take the chip's room back
+    if (mcpSelectionPill && mcpSelectionPill->isVisible())
+        mcpSelectionPill->grabKeyboardFocus();
+    repaintCanvasView();
 }
 
 // ── The layer's part: the switch, the band, the paint ─────────────────────────────────────────────────────────────────────────────

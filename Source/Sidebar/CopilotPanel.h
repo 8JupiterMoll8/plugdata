@@ -5,7 +5,8 @@
  */
 // The Copilot sidebar panel (design round 2026-11-19, picture P): cream paper, ink text, in every theme. A title row, three
 // tabs, and the input docked at the bottom on every tab:
-//   widgets  the module rack, one card per ai.* widget with its thumbnail, drag a card to the patch (CopilotModuleRack.h)
+//   widgets  the toy box on top (one row of the server's spell cards: click = its line, drag = play it; CopilotToyBox.h), then the module
+//            rack, one card per ai.* widget with its thumbnail, drag a card to the patch (CopilotModuleRack.h)
 //   talk     the conversation as a notebook (CopilotTalkView.h; the lines are Mcp/McpCopilotTalk.h's TalkList): the artist's
 //            words as a black block, the AI's answer as plain text under it, one ask and its answers one group
 //   tapes    the takes and images the shelf bar counted before
@@ -38,6 +39,7 @@
 #include "Pd/MCPBridge.h"
 #include "Sidebar/CopilotLook.h"
 #include "Sidebar/CopilotModuleRack.h"
+#include "Sidebar/CopilotToyBox.h"
 #include "Sidebar/CopilotTalkView.h"
 
 class CopilotPanel final : public Component, private juce::Timer {
@@ -257,6 +259,7 @@ public:
         : pd(processor)
         , editor(parentEditor)
         , rack(parentEditor)
+        , toyBox(parentEditor)
         , inputCapsule(this)
     {
         // Clear button: the talk starts over
@@ -289,6 +292,9 @@ public:
             button->onClick = [this, tab = entry.tab] { setTab(tab); };
             addAndMakeVisible(*button);
         }
+
+        // The toy box: the server's spell cards in one row (CopilotToyBox.h), above the rack on the widgets tab
+        addAndMakeVisible(toyBox);
 
         // The module rack: one card per ai.* widget, in groups, drag to patch (CopilotModuleRack.h)
         rackViewport.setScrollBarsShown(true, false, false, false);
@@ -339,11 +345,14 @@ public:
         if (newTab == PanelTab::Talk)
             talkDot = false;
         rackViewport.setVisible(newTab == PanelTab::Widgets);
+        toyBox.setVisible(newTab == PanelTab::Widgets);
         talkViewport.setVisible(newTab == PanelTab::Talk);
         tapesView.setVisible(newTab == PanelTab::Tapes);
         updateTabs();
-        if (newTab == PanelTab::Widgets)
+        if (newTab == PanelTab::Widgets) {
             rack.refresh(); // rack.json again: a new card shows without a restart
+            refreshToyBox();
+        }
         if (newTab == PanelTab::Talk)
             updateTalkLayout();
     }
@@ -394,6 +403,8 @@ public:
         }
 
         if (!pd) return;
+        if (currentTab == PanelTab::Widgets)
+            refreshToyBox(); // the server's cards came (or changed) since: the row and the rack's room follow
         int takes = static_cast<int>(pd->getMcp()->session.getMcpMidiTakes().size() + pd->getMcp()->session.getMcpVoiceTakes().size());
         int images = static_cast<int>(pd->getMcp()->session.getMcpReferenceImages().size());
         tapesView.setCounts(takes, images);
@@ -456,11 +467,12 @@ public:
         auto const bottomArea = bounds.removeFromBottom(inputBarH + 2 * mcp::aiPadding);
         inputCapsule.setBounds(bottomArea.reduced(mcp::aiPadding));
 
-        // 4. The middle: one of the three tab views fills it (the other two are hidden)
-        rackViewport.setBounds(bounds);
-        rack.setSize(std::max(10, rackViewport.getMaximumVisibleWidth()), rack.getContentHeight());
+        // 4. The middle: one of the three tab views fills it (the other two are hidden); the widgets tab has the toy box on top
         talkViewport.setBounds(bounds);
         tapesView.setBounds(bounds);
+        toyBox.setBounds(bounds.removeFromTop(std::min(bounds.getHeight(), toyBox.getWantedHeight(bounds.getWidth()))));
+        rackViewport.setBounds(bounds);
+        rack.setSize(std::max(10, rackViewport.getMaximumVisibleWidth()), rack.getContentHeight());
         updateTalkLayout();
         repaint();
     }
@@ -566,6 +578,14 @@ private:
         return obj->gui->getText().toString();
     }
 
+    // The toy box reads the bridge's cards again when they changed; a new row may need another height.
+    void refreshToyBox()
+    {
+        MCPBridge* bridge = pd ? pd->getMcp()->getMCPBridge() : nullptr;
+        if (toyBox.refresh(bridge))
+            resized();
+    }
+
     void setTalkDot(bool const shouldShow)
     {
         talkDot = shouldShow;
@@ -594,6 +614,7 @@ private:
     Rectangle<int> tabRule;
 
     CopilotModuleRack rack;
+    CopilotToyBox toyBox;
     BouncingViewport rackViewport;
 
     BouncingViewport talkViewport;

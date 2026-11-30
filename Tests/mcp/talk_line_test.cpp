@@ -88,6 +88,17 @@ void liveViewAndNarrowLines()
     CHECK(!t.hasEnter && !t.hasLane && t.textRight <= 100.0f && t.laneX >= 0.0f);
     auto longChip = talkLineLayout(300.0f, 400.0f, 40.0f);
     CHECK(longChip.chipW <= 135.0f);
+    CHECK(longChip.spellW == 0.0f);
+    // the toy box's spell chip: right after the subject chip, the words after it, at most a third of the line
+    auto spell = talkLineLayout(460.0f, 40.0f, 40.0f, 35.0f);
+    CHECK(spell.spellX == spell.chipX + spell.chipW + kTalkGap);
+    CHECK(spell.spellW > 35.0f && spell.spellW <= 460.0f / 3.0f);
+    CHECK(spell.textX == spell.spellX + spell.spellW + kTalkGap);
+    CHECK(spell.textRight > spell.textX);
+    auto spellNoSubject = talkLineLayout(460.0f, 0.0f, 40.0f, 35.0f);
+    CHECK(spellNoSubject.spellX == kTalkChipX);
+    auto spellLong = talkLineLayout(300.0f, 0.0f, 40.0f, 900.0f);
+    CHECK(spellLong.spellW <= 100.0f);
     CHECK(answerNowMs() > 0);
 }
 
