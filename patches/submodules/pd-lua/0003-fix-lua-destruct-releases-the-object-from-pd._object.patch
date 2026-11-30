@@ -1,0 +1,31 @@
+From 5a8d13b847914baa199e4f7d7ee131e46f133a0d Mon Sep 17 00:00:00 2001
+From: Alphi <alphi@starchaser.local>
+Date: Mon, 30 Nov 2026 02:30:00 +0100
+Subject: [PATCH] fix(lua): destruct releases the object from pd._objects (leak
+ of every deleted pd-lua object)
+
+pd._constructor registers an object as pd._objects[o._object] = o (keyed by the C object, a lightuserdata), but
+pd.Class:destruct cleared pd._objects[self], a key that is never set. So every deleted pd-lua object's whole Lua
+table (state, receivers' tables, drawing) stayed reachable for the life of the Lua state. Measured in mcp-server
+docs/review/widget-leak-gate-2026-11-30.md (scripts/widget-rss/): with this line, 0 objects retained and a flat
+Lua heap after repeated create/delete.
+---
+ pd.lua | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/pd.lua b/pd.lua
+index 46b7029..5e37bfb 100644
+--- a/pd.lua
++++ b/pd.lua
+@@ -462,7 +462,7 @@ function pd.Class:destruct()
+     end
+     self._receives = nil
+   end
+-  pd._objects[self] = nil
++  pd._objects[self._object] = nil -- the registry is keyed by the C object (pd._constructor), not the Lua table
+   self:finalize()
+   pd._destroy(self._object)
+ end
+-- 
+2.34.1
+
