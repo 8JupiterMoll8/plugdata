@@ -36,7 +36,10 @@ void CanvasMcpLayer::updateSelectionPill()
         return;
     }
 
-    if (canvas.isGraph || getValue<bool>(canvas.locked) || canvas.presentationMode.getValue()) {
+    // Fork night C: a Play band's selection keeps the pill on a locked canvas while it lasts (the selection is not empty, the canvas is in Run).
+    if (mcpPlaySelect && (!getValue<bool>(canvas.locked) || canvas.getSelectionOfType<Object>().empty()))
+        mcpPlaySelect = false;
+    if (canvas.isGraph || (getValue<bool>(canvas.locked) && !mcpPlaySelect) || canvas.presentationMode.getValue()) {
         mcpPillSketchMode = false;
         mcpPillRequested = false;
         hideSelectionPill();
@@ -268,6 +271,12 @@ void CanvasMcpLayer::dismissSelectionPill()
     // re-selecting the same object later always brings it back.
     mcpSelectionPillHideUntil = juce::Time::getMillisecondCounter() + 700;
     hideSelectionPill();
+    // Fork night C: the pill of a Play band closed (sent, Escape, a click away): the selection goes, Run is as it was.
+    if (mcpPlaySelect) {
+        mcpPlaySelect = false;
+        canvas.deselectAll();
+        repaintCanvasView();
+    }
 }
 
 // An ai.* widget's chip ("AI...") = select the widget, open the pill (McpWidgetFocus.h). The chip is pressed in run mode (a locked canvas
@@ -279,16 +288,18 @@ bool CanvasMcpLayer::focusPillOn(Object* object, mcp::WidgetPillTarget const& ta
         return false;
     bool const wasLocked = getValue<bool>(canvas.locked);
     bool const wasPresentation = getValue<bool>(canvas.presentationMode);
+    bool const stayInRun = playActive(); // fork night C: in Play the pill opens on the canvas as it is (Run), the widget keeps its mouse
     if (wasPresentation) {
         canvas.presentationMode = false;
         canvas.presentationMode.getValueSource().sendChangeMessage(true);
     }
-    if (wasLocked) {
+    if (wasLocked && !stayInRun) {
         canvas.locked = false;
         canvas.locked.getValueSource().sendChangeMessage(true);
     }
     canvas.deselectAll();
     canvas.setSelected(object, true);
+    mcpPlaySelect = stayInRun;
     mcpSelectionPillHideUntil = 0;
     mcpPillSketchMode = false;
     mcpPillRequested = true;
@@ -302,6 +313,10 @@ bool CanvasMcpLayer::focusPillOn(Object* object, mcp::WidgetPillTarget const& ta
         mcpWidgetFocus = { true, wasLocked, wasPresentation, nullptr, {} };
         restoreRunMode();
         mcpPillRequested = false;
+        if (mcpPlaySelect) {
+            mcpPlaySelect = false;
+            canvas.deselectAll();
+        }
         return false;
     }
     mcpSelectionPill->setText(juce::String(), false);

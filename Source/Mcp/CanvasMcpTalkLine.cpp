@@ -382,11 +382,12 @@ bool CanvasMcpLayer::handleAfterAnswerClick(juce::Point<int> canvasPt)
         // the way a widget's chip does (restoreRunMode)
         bool const wasLocked = getValue<bool>(canvas.locked);
         bool const wasPresentation = getValue<bool>(canvas.presentationMode);
+        bool const stayInRun = playActive(); // fork night C: in Play the pill opens in Run
         if (wasPresentation) {
             canvas.presentationMode = false;
             canvas.presentationMode.getValueSource().sendChangeMessage(true);
         }
-        if (wasLocked) {
+        if (wasLocked && !stayInRun) {
             canvas.locked = false;
             canvas.locked.getValueSource().sendChangeMessage(true);
         }
@@ -394,6 +395,7 @@ bool CanvasMcpLayer::handleAfterAnswerClick(juce::Point<int> canvasPt)
         canvas.deselectAll();
         for (auto* o : subject)
             canvas.setSelected(o, true);
+        mcpPlaySelect = stayInRun;
         mcpSelectionPillHideUntil = 0;
         mcpPillRequested = true;
         updateSelectionPill();
@@ -403,6 +405,10 @@ bool CanvasMcpLayer::handleAfterAnswerClick(juce::Point<int> canvasPt)
         } else {
             mcpWidgetFocus = { true, wasLocked, wasPresentation, nullptr, {} };
             restoreRunMode();
+            if (mcpPlaySelect) {
+                mcpPlaySelect = false;
+                canvas.deselectAll();
+            }
         }
         return true;
     }

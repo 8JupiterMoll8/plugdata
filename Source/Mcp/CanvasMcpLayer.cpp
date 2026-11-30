@@ -1067,6 +1067,7 @@ void CanvasMcpLayer::paintOverObjects(NVGcontext* nvg)
             }
         }
     }
+    paintPlay(nvg); // fork night C: the Play band / selection frame, a dragged thing's ghost, the Play badge (CanvasMcpPlay.cpp)
 }
 
 void CanvasMcpLayer::paintViewportFrame(NVGcontext* nvg, float const zoom)

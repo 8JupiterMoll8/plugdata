@@ -35,6 +35,7 @@
 #include "MCPBridgeWidgetAskCanvas.h"
 #include "MCPBridgeWidgetEvent.h"
 #include "MCPBridgeWidgetState.h"
+#include "MCPBridgeThingDrag.h" // fork night C: the `ai-drag` receiver, bound and freed with `ai-ask`
 
 #include <chrono>
 #include <functional>
@@ -185,5 +186,7 @@ struct McpWidgetAskState {
     mcp::WidgetStateBook states;
     McpStateReceiver* stateReceivers[mcp::kWidgetStateSlots] = {};
     std::int64_t statePostedMs = 0;
+    // Fork night C: a widget hands PlugData a thing to drag (`ai-drag start ...`, McpThingDrag.h); the pump hands each start to the GUI.
+    McpThingDragState drag;
     Pump pump;
 };

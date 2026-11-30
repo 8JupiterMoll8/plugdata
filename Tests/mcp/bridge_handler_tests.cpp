@@ -8740,6 +8740,198 @@ void runWidgetCallCases(Harness& h, PluginProcessor& processor)
     }
 }
 
+// Fork night C (Source/Mcp/McpThingDrag.h, docs/mcp-bridge/THING-DRAG.md): a widget hands PlugData a THING to drag. `ai-drag` is bound
+// with `ai-ask` (while the bridge serves). A start goes to the GUI through the pump (here: a recording sink, the headless instance has no
+// editor and no mouse); one nobody takes is answered at once on `ai-drop` with `dragged <source> <kind> <id> none`. At the release the GUI
+// calls deliverThingDrop: `drop <target> <kind> <id> <x> <y> <source> [payload]`, then `dragged ... taken <target>` only when the target
+// said `ai-drag took <target> <source>` inside its handler, else `dragged ... none`. A start that does not parse is one console line.
+namespace dragcases {
+std::mutex lock;
+std::vector<std::string> seen; // what the probe on `ai-drop` heard: "<selector> <atoms...>"
+bool answerTook = false;       // the probe acts as the target: it answers `took <target> <source>` to a drop (guarded by `lock`)
+t_class* dropProbeClass = nullptr;
+
+void dropProbeAnything(t_object*, t_symbol* s, int argc, t_atom* argv)
+{
+    std::string line = s->s_name;
+    for (int i = 0; i < argc; ++i) {
+        char buf[MAXPDSTRING] = {};
+        atom_string(argv + i, buf, sizeof(buf));
+        line += std::string(" ") + buf;
+    }
+    bool took = false;
+    {
+        std::lock_guard<std::mutex> g(lock);
+        seen.push_back(line);
+        took = answerTook;
+    }
+    if (took && argc >= 7 && argv[0].a_type == A_SYMBOL && std::strcmp(argv[0].a_w.w_symbol->s_name, "drop") == 0) {
+        t_atom a[3];
+        SETSYMBOL(&a[0], gensym("took"));
+        a[1] = argv[1]; // the target: me
+        a[2] = argv[6]; // the source
+        if (auto* d = gensym("ai-drag"); d->s_thing) pd_typedmess(d->s_thing, &s_list, 3, a);
+    }
+}
+
+std::vector<std::string> seenNow()
+{
+    std::lock_guard<std::mutex> g(lock);
+    return seen;
+}
+
+void clear()
+{
+    std::lock_guard<std::mutex> g(lock);
+    seen.clear();
+}
+
+void sendToAiDrag(McpHost* host, std::vector<t_atom> atoms)
+{
+    CHECK(host->pdWait([&] {
+        auto* d = gensym("ai-drag");
+        if (d->s_thing) pd_typedmess(d->s_thing, &s_list, static_cast<int>(atoms.size()), atoms.empty() ? nullptr : atoms.data());
+    }, 2000));
+}
+} // namespace dragcases
+
+void runThingDragCases(PluginProcessor& processor, MCPBridge& bridge)
+{
+    using namespace dragcases;
+    std::printf("thing drag (fork night C): ai-drag start / took, ai-drop drop / dragged\n");
+    auto* host = processor.getMcp();
+    CHECK(bridge.thingDragBound());
+    t_object* probe = nullptr;
+    CHECK(host->pdWait([&] {
+        if (!dropProbeClass) {
+            dropProbeClass = class_new(gensym("mcp_test_drop_probe"), nullptr, nullptr, sizeof(t_object), CLASS_PD, static_cast<t_atomtype>(0));
+            class_addanything(dropProbeClass, reinterpret_cast<t_method>(dropProbeAnything));
+        }
+        probe = reinterpret_cast<t_object*>(pd_new(dropProbeClass));
+        pd_bind(&probe->ob_pd, gensym("ai-drop"));
+    }, 2000));
+
+    auto waitSeen = [](std::string const& want, int timeoutMs) {
+        for (int waited = 0; waited <= timeoutMs; waited += 20) {
+            for (auto const& l : seenNow())
+                if (l == want) return true;
+            sleepMs(20);
+        }
+        return false;
+    };
+
+    // 1. A start nobody holds the mouse for (the GUI says no): answered at once, `dragged ... none`.
+    std::vector<mcp::drag::Start> armed;
+    std::mutex armedLock;
+    bool armResult = false;
+    bridge.setThingDragSinkForTests([&](mcp::drag::Start const& st) {
+        std::lock_guard<std::mutex> g(armedLock);
+        armed.push_back(st);
+        return armResult;
+    });
+    clear();
+    sendToAiDrag(host, { symAtom("start"), symAtom("55d0c8a3b2a0"), symAtom("card"), numAtom(3), symAtom("track"), numAtom(2) });
+    CHECK(waitSeen("list dragged 55d0c8a3b2a0 card 3 none", 2000));
+    {
+        std::lock_guard<std::mutex> g(armedLock);
+        CHECK(armed.size() == 1);
+        if (!armed.empty())
+            CHECK(armed[0].source == 0x55d0c8a3b2a0ULL && std::strcmp(armed[0].kind, "card") == 0 && armed[0].id.num == 3.0 && armed[0].payloadCount == 2);
+    }
+
+    // 2. The GUI takes it (a widget holds the mouse): nothing is said until the release.
+    armResult = true;
+    clear();
+    sendToAiDrag(host, { symAtom("start"), symAtom("abc"), symAtom("flask"), symAtom("rainy-night") });
+    {
+        bool got = false;
+        for (int waited = 0; waited <= 2000 && !got; waited += 20) {
+            {
+                std::lock_guard<std::mutex> g(armedLock);
+                got = armed.size() == 2;
+            }
+            if (!got) sleepMs(20);
+        }
+        CHECK(got);
+    }
+    sleepMs(150); // three pump ticks
+    CHECK(seenNow().empty());
+
+    // 3. The release over an ai.* widget that does not take it: the drop, then `dragged ... none` (the source keeps it).
+    mcp::drag::Start start;
+    {
+        std::lock_guard<std::mutex> g(armedLock);
+        if (armed.size() == 2) start = armed[1];
+    }
+    clear();
+    CHECK(!bridge.deliverThingDrop(start, 0x7f00, 12.4, 30.6));
+    {
+        auto const lines = seenNow();
+        CHECK(lines.size() == 2);
+        if (lines.size() == 2) {
+            CHECK(lines[0] == "list drop 7f00 flask rainy-night 12 31 abc");
+            CHECK(lines[1] == "list dragged abc flask rainy-night none");
+        }
+    }
+
+    // 4. The target answers `took` inside its handler: `dragged ... taken <target>`.
+    {
+        std::lock_guard<std::mutex> g(lock);
+        answerTook = true;
+    }
+    clear();
+    CHECK(bridge.deliverThingDrop(start, 0x7f00, 0, 0));
+    {
+        auto const lines = seenNow();
+        CHECK(lines.size() == 2);
+        if (lines.size() == 2) {
+            CHECK(lines[0] == "list drop 7f00 flask rainy-night 0 0 abc");
+            CHECK(lines[1] == "list dragged abc flask rainy-night taken 7f00");
+        }
+    }
+    // a `took` that names another source does not count
+    {
+        std::lock_guard<std::mutex> g(lock);
+        answerTook = false;
+    }
+    sendToAiDrag(host, { symAtom("took"), symAtom("7f00"), symAtom("999") });
+    clear();
+    CHECK(!bridge.deliverThingDrop(start, 0x7f00, 0, 0));
+    CHECK(waitSeen("list dragged abc flask rainy-night none", 500));
+
+    // 5. The glass (no target): only `dragged ... none`.
+    clear();
+    CHECK(!bridge.deliverThingDrop(start, 0, 0, 0));
+    {
+        auto const lines = seenNow();
+        CHECK(lines.size() == 1 && lines[0] == "list dragged abc flask rainy-night none");
+    }
+
+    // 6. Malformed: nothing armed, nothing said on ai-drop, one console line.
+    std::size_t armedBefore = 0;
+    {
+        std::lock_guard<std::mutex> g(armedLock);
+        armedBefore = armed.size();
+    }
+    uint64_t const before = host->consoleSeqNow();
+    clear();
+    sendToAiDrag(host, { symAtom("start"), symAtom("abc"), symAtom("Card"), numAtom(1) });
+    sendToAiDrag(host, { symAtom("start"), numAtom(1), symAtom("card"), numAtom(1) });
+    sendToAiDrag(host, { symAtom("wobble") });
+    CHECK(consoleHas(host, before, "ai-drag: dropped", 2000));
+    {
+        std::lock_guard<std::mutex> g(armedLock);
+        CHECK(armed.size() == armedBefore);
+    }
+    CHECK(seenNow().empty());
+
+    bridge.setThingDragSinkForTests({});
+    CHECK(host->pdWait([&] {
+        pd_unbind(&probe->ob_pd, gensym("ai-drop"));
+        pd_free(&probe->ob_pd);
+    }, 2000));
+}
+
 // ai_widget plan phase 3 (capability widget_event): a widget's `ai-event <widget> <rev> <paddr> use|no|back` reaches the server as ONE event
 // /pd/widget_ask <use|no|back> <canvas> <widget> <rev> (no address, no free text), sent from the message thread; at most one per widget,
 // instance and word per 500 ms and at most 8 in any second over all of them (a refused one is neither an event nor a console line: a double
@@ -9139,6 +9331,7 @@ int main()
             runWidgetStateSeamCases(harness, processor, *bridge);
             runWidgetCallCases(harness, processor);
             runWidgetEventCases(harness, processor, *bridge);
+            runThingDragCases(processor, *bridge);
             runWireActivityCases(harness);
             runFactCases(harness, processor);
             runOutputCeilingCases(harness, processor, audioControl);

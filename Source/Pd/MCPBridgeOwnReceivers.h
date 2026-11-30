@@ -28,5 +28,6 @@ inline bool mcpIsBridgeOwnReceiverClass(t_class const* cls)
             || (mcpAskReceiverClass && cls == mcpAskReceiverClass)
             || (mcpStateReceiverClass && cls == mcpStateReceiverClass)
             || (mcpEventReceiverClass && cls == mcpEventReceiverClass)
+            || (mcpDragReceiverClass && cls == mcpDragReceiverClass)
             || (mcpCallCollectorClass && cls == mcpCallCollectorClass));
 }

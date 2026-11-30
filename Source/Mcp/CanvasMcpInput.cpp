@@ -27,6 +27,9 @@ bool CanvasMcpLayer::mouseDownEarly(MouseEvent const& e)
 {
     auto* source = e.originalComponent;
 
+    // Fork night C: the Play badge and the Shift band (CanvasMcpPlay.cpp).
+    if (playMouseDown(e)) return true;
+
     // Paste slot: click inside the frame = paste now; click outside = cancel it.
     if (mcpImageSlotActive && source == &canvas) {
         auto const pos = e.getEventRelativeTo(&canvas).getPosition();
@@ -218,6 +221,7 @@ bool CanvasMcpLayer::mouseDownRight(MouseEvent const& e)
 
 bool CanvasMcpLayer::mouseDrag(MouseEvent const& e)
 {
+    if (playMouseDrag(e)) return true; // fork night C: the Play band
     // Voice take chip drag.
     if (mcpDraggingTakeId.isNotEmpty()) {
         auto const pt = e.getEventRelativeTo(&canvas).getPosition();
@@ -286,6 +290,7 @@ bool CanvasMcpLayer::mouseDrag(MouseEvent const& e)
 
 bool CanvasMcpLayer::mouseUp(MouseEvent const& e)
 {
+    if (playMouseUp(e)) return true; // fork night C: the Play band selects, the pill opens there
     // Finish a voice take chip drag.
     if (mcpDraggingTakeId.isNotEmpty()) {
         mcpDraggingTakeId.clear();
@@ -472,6 +477,7 @@ bool CanvasMcpLayer::keyPressedForCanvas(KeyPress const& key)
 
 void CanvasMcpLayer::canvasDestroyed()
 {
+    playCanvasGone(); // fork night C: a press or a ghost that points into this canvas is forgotten
     // Nothing to drop (P4.4): a closed tab keeps its Pd canvas and its undo queue, and the undo journal checks the
     // canvas's liveness itself, so a later canvas at the same address never inherits it.
 }

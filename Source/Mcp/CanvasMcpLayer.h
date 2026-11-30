@@ -655,6 +655,26 @@ public:
     std::int64_t mcpAlphiBusyRepaintMs = 0;
     int mcpAlphiBusyKeyDrawn = -2;
 
+    // ── Fork night C (2026-11-30): Play mode and the thing drag (CanvasMcpPlay.cpp; McpPlayMode.h, McpThingDrag.h) ──
+    // Play = Run + the Play switch: Shift-drag on the glass selects with a band and opens the pill there without leaving Run; an ai.* widget
+    // moves by its title strip (mcp::luaMouse). The switch is the badge in the bottom-left corner of a canvas in Run (on by default, not saved).
+    bool playActive() const;
+    static bool playSwitchOn();
+    juce::Rectangle<float> playBadgeRect() const; // canvas coordinates; empty when the canvas is not in Run
+    bool playMouseDown(MouseEvent const& e);      // first in mouseDownEarly: the badge, the band's start
+    bool playMouseDrag(MouseEvent const& e);      // first in mouseDrag: the band follows
+    bool playMouseUp(MouseEvent const& e);        // first in mouseUp: the band selects, the pill opens there
+    juce::Rectangle<float> playSelectionFrame() const;
+    void paintPlay(NVGcontext* nvg);              // last in paintOverObjects: the band / selection frame, the thing's ghost, the badge
+    void repaintPlayArea(juce::Rectangle<float> area) const; // canvas coordinates, this view only
+    void playCanvasGone();                        // canvasDestroyed: forget a press that points into this canvas
+    struct PlayBand {
+        bool active = false;
+        juce::Point<float> from, to; // canvas coordinates
+    } mcpPlayBand;
+    // The selection came from a Play band: the pill may show on this locked canvas (updateSelectionPill), and when it closes the selection goes.
+    bool mcpPlaySelect = false;
+
 private:
     void renderSketchOverlay(NVGcontext* nvg);
     void renderReferenceImages(NVGcontext* nvg, juce::Rectangle<int> invalidRegion);

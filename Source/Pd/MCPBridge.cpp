@@ -38,6 +38,8 @@ void MCPBridge::bindWidgetAsk()
         widgetAsk->receiver = rec;
         // The artist's answers to a proposal (capability widget_event): `ai-event <widget> <rev> <paddr> use|no|back`.
         widgetAsk->eventReceiver = mcpBindEventReceiver(widgetAsk->events);
+        // Fork night C: a widget's thing to drag (`ai-drag start|took ...`, MCPBridgeThingDrag.h).
+        widgetAsk->drag.receiver = mcpBindDragReceiver(widgetAsk->drag.queue);
         // Live widget history: a state receiver for each fixed widget (capability widget_state), and again for every named looper held
         // from before a stop (it says hello once, at load: it would not be heard of again). Silent until the server switches the watch on.
         for (char const* widget : mcp::kWidgetStateFixed)
@@ -66,6 +68,10 @@ void MCPBridge::unbindWidgetAsk()
     if (widgetAsk->eventReceiver) {
         pd_free(reinterpret_cast<t_pd*>(widgetAsk->eventReceiver)); // unbinds (mcpEventReceiverFree)
         widgetAsk->eventReceiver = nullptr;
+    }
+    if (widgetAsk->drag.receiver) {
+        pd_free(reinterpret_cast<t_pd*>(widgetAsk->drag.receiver)); // unbinds (mcpDragReceiverFree)
+        widgetAsk->drag.receiver = nullptr;
     }
     if (widgetAsk->receiver) {
         pd_free(reinterpret_cast<t_pd*>(widgetAsk->receiver)); // unbinds (mcpAskReceiverFree)
@@ -157,6 +163,7 @@ void MCPBridge::setWidgetFocusMouseHeldForTests(std::function<bool()> held)
 void MCPBridge::pumpWidgetAsks()
 {
     if (!widgetAsk) return;
+    pumpThingDrags(); // fork night C: a widget's thing to drag goes to the GUI first (her hand is waiting)
     std::vector<mcp::WidgetAskEvent> events;
     mcp::WidgetAskEvent e;
     // A focus is not an event for the server: the newest one is kept and carried out below (once the mouse button is up).
@@ -4310,4 +4317,63 @@ void MCPBridge::sendRawReply(const juce::String& addressPattern)
 
     juce::OSCMessage msg { juce::OSCAddressPattern(addressPattern) };
     sender.send(msg);
+}
+
+// ── Fork night C: a THING dragged between widgets (MCPBridgeThingDrag.h, Source/Mcp/McpThingDrag.h) ─────────────────────────────────
+// Message thread (the ask pump). Each `ai-drag start` goes to the GUI, which arms it only for the widget that holds the mouse right now; a
+// start nobody takes is answered at once with `dragged <source> <kind> <id> none` (the source never waits for an answer that never comes).
+void MCPBridge::pumpThingDrags()
+{
+    if (!widgetAsk || !processor) return;
+    auto& drag = widgetAsk->drag;
+    mcp::drag::Start start;
+    while (drag.queue.pop(start)) {
+        bool const armed = thingDragSinkForTests ? thingDragSinkForTests(start) : processor->getMcp()->gui().startThingDrag(start);
+        if (armed) continue;
+        mcp::drag::OutAtom words[mcp::drag::kMaxOutAtoms];
+        int const n = mcp::drag::draggedWords(start, 0, words, mcp::drag::kMaxOutAtoms);
+        McpHost::PdLockScope const lock(*processor);
+        mcpSayOnAiDropLocked(words, n);
+    }
+    unsigned const malformed = drag.queue.takeMalformed();
+    unsigned const full = drag.queue.takeFull();
+    std::int64_t const now = mcpAskNowMs();
+    if ((malformed || full) && now - drag.loggedMs >= kMcpDragLogGapMs) {
+        drag.loggedMs = now;
+        juce::StringArray parts;
+        if (malformed) parts.add(juce::String(malformed) + " that did not parse (start <ptr> <kind> <id> [<payload>...] or took <target> <source>)");
+        if (full) parts.add(juce::String(full) + " while the drag queue was full");
+        auto const line = "ai-drag: dropped " + parts.joinIntoString("; ");
+        McpHost::PdLockScope const lock(*processor);
+        post("%s", line.toRawUTF8());
+    }
+}
+
+bool MCPBridge::deliverThingDrop(mcp::drag::Start const& start, std::uint64_t target, double x, double y)
+{
+    if (!processor || !widgetAsk) return false;
+    auto& queue = widgetAsk->drag.queue;
+    mcp::drag::OutAtom words[mcp::drag::kMaxOutAtoms];
+    McpHost::PdLockScope const lock(*processor);
+    bool taken = false;
+    if (target != 0) {
+        queue.clearTook();
+        int const n = mcp::drag::dropWords(start, target, x, y, words, mcp::drag::kMaxOutAtoms);
+        if (n > 0 && mcpSayOnAiDropLocked(words, n))
+            taken = queue.takeTook(target, start.source); // the target said `took` inside its handler, or it did not
+        queue.clearTook();
+    }
+    int const n = mcp::drag::draggedWords(start, taken ? target : 0, words, mcp::drag::kMaxOutAtoms);
+    mcpSayOnAiDropLocked(words, n);
+    return taken;
+}
+
+bool MCPBridge::thingDragBound() const
+{
+    return widgetAsk && widgetAsk->drag.receiver != nullptr;
+}
+
+void MCPBridge::setThingDragSinkForTests(std::function<bool(mcp::drag::Start const&)> sink)
+{
+    thingDragSinkForTests = std::move(sink);
 }

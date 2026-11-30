@@ -21,6 +21,7 @@
 #include "Mcp/McpTabSplit.h"
 #include "Mcp/McpVisibleTab.h"
 #include "Mcp/McpWidgetFocus.h"
+#include "Mcp/McpThingDrag.h"
 
 extern "C" {
 #include <m_pd.h>
@@ -91,6 +92,9 @@ public:
     // that view to edit mode and opens its selection pill with the cursor in it (CanvasMcpLayer::focusPillOn). Never opens a tab.
     // False when no view shows `cnv`, the box has no component there, or the pill cannot be shown. Message thread.
     virtual bool focusWidgetPill(t_canvas* cnv, t_gobj* box, mcp::WidgetPillTarget const& target) = 0;
+    // Fork night C: a widget's `ai-drag start` (McpThingDrag.h). True = the widget at start.source holds the mouse in a view now and the
+    // drag is armed (the ghost follows the pointer, the drop is said at the release: CanvasMcpPlay.cpp). False = nobody holds it. Message thread.
+    virtual bool startThingDrag(mcp::drag::Start const& start) = 0;
 
     // Encapsulate: number of distinct components for `objects`, or -1 when one of
     // them has no component. encapsulate() then wraps exactly those components.

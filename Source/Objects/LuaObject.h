@@ -15,6 +15,7 @@ extern "C" {
 #include <pd-lua/pdlua.h>
 #undef PLUGDATA
 }
+#include "Mcp/McpLuaMouse.h" // MCP-HOOK(playMode)
 
 // Turns the properties a Lua object declares in its properties() method into regular object parameters,
 // and sends inspector changes back to the Lua method that belongs to each property
@@ -349,6 +350,7 @@ public:
 
     void mouseDown(MouseEvent const& e) override
     {
+        if (mcp::luaMouse(mcp::LuaMouse::Down, *this, e)) return; // MCP-HOOK(playMode): an ai.* widget's title strip in Play
         if (currentTouchIndex > 0)
             return; // already has a touch
         currentTouchIndex = e.source.getIndex();
@@ -362,6 +364,7 @@ public:
 
     void mouseDrag(MouseEvent const& e) override
     {
+        if (mcp::luaMouse(mcp::LuaMouse::Drag, *this, e)) return; // MCP-HOOK(playMode): the strip moves the box, a dragged thing's ghost
         if (e.source.getIndex() != currentTouchIndex)
             return;
 
@@ -374,6 +377,7 @@ public:
 
     void mouseMove(MouseEvent const& e) override
     {
+        mcp::luaMouse(mcp::LuaMouse::Move, *this, e); // MCP-HOOK(playMode): the hand over the strip in Play
         pd->enqueueFunctionAsync<t_pdlua>(ptr, [x = e.x, y = e.y](t_pdlua* pdlua) {
             sys_lock();
             pdlua->gfx.pdlua_gfx_mouse_move(pdlua, x, y);
@@ -383,6 +387,7 @@ public:
 
     void mouseUp(MouseEvent const& e) override
     {
+        if (mcp::luaMouse(mcp::LuaMouse::Up, *this, e)) return; // MCP-HOOK(playMode): the strip's release, a thing's drop
         currentTouchIndex = -1;
 
         pd->enqueueFunctionAsync<t_pdlua>(ptr, [x = e.x, y = e.y](t_pdlua* pdlua) {

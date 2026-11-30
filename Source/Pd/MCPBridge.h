@@ -33,6 +33,7 @@
 #include "Pd/MCPBridgeV2Router.h" // v2 reply routing (P4.1 S3)
 #include "Pd/MCPBridgeAcLevel.h"  // V1 AC taps: DC blocker + AC/DC levels (JUCE-free)
 #include "Mcp/McpWidgetFocus.h"   // the widget chip -> selection pill shortcut (JUCE-free)
+#include "Mcp/McpThingDrag.h"     // fork night C: a thing dragged between widgets (JUCE-free)
 #include "Pd/MCPBridgeSoundVerdict.h" // truth slice 2: the one sound verdict per read (JUCE-free)
 
 class PluginProcessor;
@@ -502,6 +503,16 @@ public:
     // until stop). The pump (message thread, every 50 ms) sends each queued ask as /pd/widget_ask
     // <ask|hello> <canvas> <widget> <rev> and posts refused asks as one Pd console line.
     void pumpWidgetAsks();
+    // Fork night C (Source/Mcp/McpThingDrag.h, docs/mcp-bridge/THING-DRAG.md): a widget hands PlugData a THING to drag (`ai-drag start ...`,
+    // bound with `ai-ask`). pumpThingDrags (the ask pump's first step) hands each start to the GUI (McpGuiHost::startThingDrag) and answers a
+    // start nobody can take with `dragged <source> <kind> <id> none` on `ai-drop`. deliverThingDrop (message thread, the GUI at the release):
+    // `drop <target> ...` on `ai-drop` when it landed on an ai.* widget (target != 0), then `dragged <source> ... taken <target>` when the
+    // target answered `ai-drag took <target> <source>` inside its handler, else `dragged ... none`. Returns taken. Takes the Pd lock.
+    void pumpThingDrags();
+    bool deliverThingDrop(mcp::drag::Start const& start, std::uint64_t target, double x, double y);
+    bool thingDragBound() const;
+    // Tests: replaces the GUI in pumpThingDrags (empty = the real one).
+    void setThingDragSinkForTests(std::function<bool(mcp::drag::Start const&)> sink);
     // Tests: the receiver is bound now.
     bool widgetAskBound() const;
     // The widget chip's shortcut to the selection pill (Source/Mcp/McpWidgetFocus.h), all on the message thread:
@@ -875,6 +886,7 @@ private:
     // Proof3 3c: the `ai-ask` receiver. bind/unbind take the Pd lock themselves (McpHost::PdLockScope; plugdata's
     // lock is a recursive CriticalSection). Idempotent.
     std::unique_ptr<McpWidgetAskState> widgetAsk;
+    std::function<bool(mcp::drag::Start const&)> thingDragSinkForTests; // fork night C
     void bindWidgetAsk();
     void unbindWidgetAsk();
     void bindWidgetStateLocked(char const* widget);

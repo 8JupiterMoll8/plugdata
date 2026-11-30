@@ -14,6 +14,7 @@
 #include "Sidebar/Sidebar.h"
 #include "Canvas.h"
 #include "Mcp/CanvasMcpLayer.h"
+#include "Mcp/McpLuaMouse.h" // fork night C: armThingDrag
 #include "CanvasViewport.h"
 #include "TabComponent.h"
 #include "PluginMode.h"
@@ -325,6 +326,11 @@ public:
             }
         }
         return false;
+    }
+
+    bool startThingDrag(mcp::drag::Start const& start) override
+    {
+        return mcp::armThingDrag(*proc, start); // CanvasMcpPlay.cpp: only the pd-lua box that holds the mouse right now
     }
 
     LiveSelection liveSelection(t_canvas* cnv) override
