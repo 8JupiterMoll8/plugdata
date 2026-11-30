@@ -597,6 +597,7 @@ public:
     mcp::AlphiEyes alphiEyesNow(mcp::AlphiLook const& look, bool coveredHisRect); // draws the held level; records it only when covered
     mcp::AlphiGaze alphiGazeNow(mcp::ApprovalRect face) const;
     void paintAlphiFx(NVGcontext* nvg, std::int64_t nowMs);
+    void paintAlphiCostume(NVGcontext* nvg, std::int64_t nowMs); // costume night: the role's item (McpAlphiCostume.h)
     void paintAlphiDizzyEye(NVGcontext* nvg, float x, float y, mcp::AlphiRgba colour, std::int64_t nowMs);
     void paintAlphiStrip(NVGcontext* nvg);
     mcp::ApprovalRect paintAlphiStripNow(NVGcontext* nvg); // draws the strip when shown; its rect, else empty

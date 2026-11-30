@@ -192,12 +192,89 @@ static void ttl()
     CHECK(mcp::alphiSayNowMs() >= c0);
 }
 
+// Costume night (2026-11-29): the optional `role` of a say (co-writer | performer | doctor | builder | sound-designer |
+// none; unknown -> none). A say without a role leaves the costume as it is; none takes it off; the costume holds
+// AlphiCostumeTiming::holdMs after the last say that named it; a change is "just changed" for lineMs (the strip's one line).
+static AlphiSay withRole(AlphiSay s, mcp::AlphiRole r)
+{
+    s.role = r;
+    return s;
+}
+
+static void roles()
+{
+    std::printf("roles\n");
+    using mcp::AlphiRole;
+    CHECK(mcp::alphiRoleOf("co-writer") == AlphiRole::CoWriter);
+    CHECK(mcp::alphiRoleOf("performer") == AlphiRole::Performer);
+    CHECK(mcp::alphiRoleOf("doctor") == AlphiRole::Doctor);
+    CHECK(mcp::alphiRoleOf("builder") == AlphiRole::Builder);
+    CHECK(mcp::alphiRoleOf("sound-designer") == AlphiRole::SoundDesigner);
+    CHECK(mcp::alphiRoleOf("none") == AlphiRole::None);
+    // unknown -> none (never a refused say)
+    CHECK(mcp::alphiRoleOf("Doctor") == AlphiRole::None);
+    CHECK(mcp::alphiRoleOf("sound designer") == AlphiRole::None);
+    CHECK(mcp::alphiRoleOf("") == AlphiRole::None);
+    CHECK(mcp::alphiRoleOf("wizard") == AlphiRole::None);
+    CHECK(std::string(mcp::alphiRoleName(AlphiRole::SoundDesigner)) == "sound designer");
+    CHECK(std::string(mcp::alphiRoleName(AlphiRole::CoWriter)) == "co-writer");
+    CHECK(std::string(mcp::alphiRoleName(AlphiRole::None)).empty());
+    // a parsed say carries no role until the handler sets one
+    CHECK(!say("x", "plain", "idle", "t1")->role.has_value());
+
+    using T = mcp::AlphiCostumeTiming;
+    std::int64_t const t0 = 1000000;
+    AlphiSayBoard board;
+    CHECK(board.role(t0) == AlphiRole::None);
+    CHECK(!board.roleJustChanged(t0));
+    // no role field: today's robot
+    CHECK(board.apply(*say("placed lop~", "busy", "building", "r1"), t0));
+    CHECK(board.role(t0) == AlphiRole::None);
+    // a busy say names the role: the costume goes on and the change shows for lineMs
+    CHECK(board.apply(withRole(*say("measuring", "busy", "measuring", "r1"), AlphiRole::Doctor), t0 + 10));
+    CHECK(board.role(t0 + 10) == AlphiRole::Doctor);
+    CHECK(board.roleJustChanged(t0 + 10));
+    CHECK(board.roleJustChanged(t0 + 10 + T::lineMs - 1));
+    CHECK(!board.roleJustChanged(t0 + 10 + T::lineMs));
+    // the same role again: no new change line, the hold is refreshed
+    board.apply(withRole(*say("still measuring", "busy", "measuring", "r1"), AlphiRole::Doctor), t0 + 30000);
+    CHECK(!board.roleJustChanged(t0 + 30000));
+    CHECK(board.role(t0 + 30000 + T::holdMs - 1) == AlphiRole::Doctor);
+    CHECK(board.role(t0 + 30000 + T::holdMs) == AlphiRole::None);
+    // a say without a role leaves the costume on
+    board.apply(*say("silent at the output", "fail", "idle", "r1"), t0 + 31000);
+    CHECK(board.role(t0 + 31000) == AlphiRole::Doctor);
+    // a different role: a change again
+    CHECK(board.apply(withRole(*say("placed osc~", "busy", "building", "r2"), AlphiRole::Builder), t0 + 32000));
+    CHECK(board.role(t0 + 32000) == AlphiRole::Builder && board.roleJustChanged(t0 + 32000));
+    // none takes it off at once, and is never a "change line"
+    CHECK(board.apply(withRole(*say("done", "plain", "idle", "r2"), AlphiRole::None), t0 + 33000));
+    CHECK(board.role(t0 + 33000) == AlphiRole::None && !board.roleJustChanged(t0 + 33000));
+    // back on after it expired counts as a change
+    AlphiSayBoard b2;
+    b2.apply(withRole(*say("a", "plain", "idle", "r3"), AlphiRole::Performer), t0);
+    b2.apply(withRole(*say("b", "plain", "idle", "r4"), AlphiRole::Performer), t0 + T::holdMs + 5);
+    CHECK(b2.roleJustChanged(t0 + T::holdMs + 5));
+    // a dropped late busy say (its turn already finished) never changes the costume
+    AlphiSayBoard b3;
+    b3.apply(withRole(*say("plays", "plain", "idle", "r5"), AlphiRole::Builder), t0);
+    CHECK(!b3.apply(withRole(*say("measuring", "busy", "measuring", "r5"), AlphiRole::Doctor), t0 + 100));
+    CHECK(b3.role(t0 + 100) == AlphiRole::Builder);
+    // only a role change is a visible change for an otherwise equal say
+    AlphiSayBoard b4;
+    b4.apply(*say("same", "plain", "idle", "r6"), t0);
+    CHECK(!b4.apply(*say("same", "plain", "idle", "r6"), t0 + 1));
+    CHECK(b4.apply(withRole(*say("same", "plain", "idle", "r6"), AlphiRole::SoundDesigner), t0 + 2));
+    CHECK(!b4.apply(withRole(*say("same", "plain", "idle", "r6"), AlphiRole::SoundDesigner), t0 + 3));
+}
+
 int main()
 {
     checks();
     text();
     slots();
     ttl();
+    roles();
     if (failures == 0)
         std::printf("alphi_say_test: all passed\n");
     return failures == 0 ? 0 : 1;

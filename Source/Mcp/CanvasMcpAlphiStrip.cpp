@@ -34,6 +34,7 @@
 #include "Mcp/McpAlphiMotion.h"
 #include "Mcp/McpAlphiSay.h"
 #include "Mcp/McpAlphiStrip.h"
+#include "Mcp/McpAlphiCostume.h"
 
 #include <cmath>
 
@@ -160,6 +161,43 @@ void CanvasMcpLayer::paintAlphiFx(NVGcontext* nvg, std::int64_t nowMs)
     }
 }
 
+void CanvasMcpLayer::paintAlphiCostume(NVGcontext* nvg, std::int64_t nowMs)
+{
+    // Costume night: the item of the role he wears (McpAlphiCostume.h), design px inside the face transform (48 x 56),
+    // calm (nothing moves). None: nothing (today's robot).
+    if (!canvas.pd)
+        return;
+    auto const parts = mcp::alphiCostume(canvas.pd->getMcp()->session.alphiSay.role(nowMs));
+    if (parts.empty())
+        return;
+    NVGScopedState scoped(nvg); // the caps and joins stay the costume's
+    for (auto const& part : parts) {
+        if (part.points.empty())
+            continue;
+        nanovg::nvgBeginPath(nvg);
+        if (part.kind == mcp::AlphiCostumePart::Kind::Circle) {
+            nanovg::nvgCircle(nvg, part.points.front().x, part.points.front().y, part.radius);
+        } else {
+            nanovg::nvgMoveTo(nvg, part.points.front().x, part.points.front().y);
+            for (std::size_t i = 1; i < part.points.size(); ++i)
+                nanovg::nvgLineTo(nvg, part.points[i].x, part.points[i].y);
+            if (part.kind == mcp::AlphiCostumePart::Kind::Polygon)
+                nanovg::nvgClosePath(nvg);
+        }
+        if (part.fill && part.kind != mcp::AlphiCostumePart::Kind::Polyline) {
+            nanovg::nvgFillColor(nvg, colourOf(*part.fill));
+            nanovg::nvgFill(nvg);
+        }
+        if (part.strokeWidth > 0.0f) {
+            nanovg::nvgLineCap(nvg, NVG_ROUND);
+            nanovg::nvgLineJoin(nvg, NVG_ROUND);
+            nanovg::nvgStrokeColor(nvg, colourOf(part.stroke));
+            nanovg::nvgStrokeWidth(nvg, part.strokeWidth);
+            nanovg::nvgStroke(nvg);
+        }
+    }
+}
+
 void CanvasMcpLayer::paintAlphiStrip(NVGcontext* nvg)
 {
     // Review M: the strip's hit frame follows only a render that redrew the old and the new strip; otherwise the drawn
@@ -215,6 +253,8 @@ mcp::ApprovalRect CanvasMcpLayer::paintAlphiStripNow(NVGcontext* nvg)
         recordDrawn({});
         return {};
     }
+    // Costume night: right after a role change the line names it once ("as doctor: ..."); show, don't ask.
+    text = mcp::alphiCostumeLine(board.role(now), board.roleJustChanged(now), text);
 
     auto const [view, zoom] = alphiView();
     auto const face = asRect(mcpAlphiFrame);

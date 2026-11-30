@@ -417,6 +417,9 @@ std::vector<std::string> MCPBridge::capabilityList() const
         "approval_ui",
         // Alphi drop 1: /pd/alphi_say <json {text, kind, state, turn, ttlMs}>, what Alphi says (no reply, display only)
         "alphi_say",
+        // Costume night (2026-11-29): /pd/alphi_say's JSON may carry `role` (co-writer|performer|doctor|builder|sound-designer|none;
+        // unknown -> none); the robot wears that role's item and the strip names a change once (McpAlphiCostume.h)
+        "alphi_say_role",
         // P12a: /pd/flow_mode_get|off (the switch lives in C++; no verb turns it on: the artist clicks Alphi) and /pd/ownership (A2)
         "flow_mode",
         "ownership",

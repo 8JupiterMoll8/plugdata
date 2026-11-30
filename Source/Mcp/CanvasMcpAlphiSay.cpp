@@ -28,12 +28,18 @@ std::optional<mcp::AlphiSay> alphiSayOfJson(juce::String const& json)
     bool const ttlIsNumber = ttl.isInt() || ttl.isInt64() || ttl.isDouble();
     auto const text = str("text"), kind = str("kind"), state = str("state"), turn = str("turn");
     if (!text || !kind || !state || !turn || !ttlIsNumber) return std::nullopt;
-    return mcp::alphiSayFrom(*text, *kind, *state, *turn, static_cast<double>(ttl));
+    auto say = mcp::alphiSayFrom(*text, *kind, *state, *turn, static_cast<double>(ttl));
+    // Costume night: the optional role (capability alphi_say_role). Absent: the costume stays as it is; a string is
+    // read by alphiRoleOf (unknown -> none); any other type is none. A role never refuses a say.
+    auto const role = o->getProperty("role");
+    if (say && !role.isVoid())
+        say->role = role.isString() ? mcp::alphiRoleOf(role.toString().toStdString()) : mcp::AlphiRole::None;
+    return say;
 }
 
 } // namespace
 
-    // /pd/alphi_say <json {text, kind: plain|busy|fail, state: idle|building|measuring|failed, turn, ttlMs}>
+    // /pd/alphi_say <json {text, kind: plain|busy|fail, state: idle|building|measuring|failed, turn, ttlMs, role?}>
     // No reply (replyMode none): a say that breaks the contract is dropped whole.
 void MCPBridge::pdAlphiSay(const juce::String& action, const juce::OSCMessage& msg)
 {

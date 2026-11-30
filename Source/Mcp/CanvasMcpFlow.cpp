@@ -418,6 +418,7 @@ void CanvasMcpLayer::paintAlphi(NVGcontext* nvg)
         nanovg::nvgFill(nvg);
     }
     paintAlphiFx(nvg, sayNow); // sparks (building), dots (measuring)
+    paintAlphiCostume(nvg, sayNow); // costume night: the role's item (none: today's robot)
 
     // Chin: "FLOW" while on.
     if (look.label) {

@@ -20,6 +20,11 @@
 // - Two slots (delta review N4): a busy say sets only the activity slot; a final say (idle|failed) sets the line slot
 //   and clears activity. A busy say of a turn whose final line came already (the last 8 turns) is dropped, so a late refresh never
 //   brings the sparks back after the line and never touches the line. Each slot drops itself after its ttlMs.
+// - Costume night (2026-11-29, mcp-server docs/research/ai-midi-face-v5/v53-roles.png): an optional `role`
+//   (co-writer | performer | doctor | builder | sound-designer | none; any other value, or a non-string, is none) says
+//   which costume Alphi wears (McpAlphiCostume.h). It never refuses a say. A say without a role leaves the costume as
+//   it is (an older server: never one, today's robot); none takes it off; a role holds AlphiCostumeTiming::holdMs after
+//   the last say that named it; a change to a role shows its one strip line for lineMs ("show, don't ask").
 
 #include <array>
 #include <chrono>
@@ -32,6 +37,7 @@
 namespace mcp {
 
 enum class AlphiSayKind { Plain, Busy, Fail };
+enum class AlphiRole { None, CoWriter, Performer, Doctor, Builder, SoundDesigner };
 enum class AlphiSayPhase { Idle, Building, Measuring, Failed };
 
 struct AlphiSayLimits {
@@ -42,12 +48,18 @@ struct AlphiSayLimits {
     static constexpr std::size_t finishedTurnsKept = 8;
 };
 
+struct AlphiCostumeTiming {
+    static constexpr std::int64_t holdMs = 60000; // the costume stays this long after the last say that named it
+    static constexpr std::int64_t lineMs = 4000;  // the strip says the new role this long after a change
+};
+
 struct AlphiSay {
     std::string text;
     AlphiSayKind kind = AlphiSayKind::Plain;
     AlphiSayPhase phase = AlphiSayPhase::Idle;
     std::string turn;
     std::int64_t ttlMs = 0;
+    std::optional<AlphiRole> role; // nullopt: the say did not name one (the costume stays as it is)
 };
 
 struct AlphiSaySlot {
@@ -127,6 +139,31 @@ inline std::optional<AlphiSayPhase> alphiSayPhaseOf(std::string const& w)
     return std::nullopt;
 }
 
+// The wire's role word; anything else is none (a role never refuses a say).
+inline AlphiRole alphiRoleOf(std::string const& w)
+{
+    if (w == "co-writer") return AlphiRole::CoWriter;
+    if (w == "performer") return AlphiRole::Performer;
+    if (w == "doctor") return AlphiRole::Doctor;
+    if (w == "builder") return AlphiRole::Builder;
+    if (w == "sound-designer") return AlphiRole::SoundDesigner;
+    return AlphiRole::None;
+}
+
+// The role as the strip says it ("" for none).
+inline char const* alphiRoleName(AlphiRole r)
+{
+    switch (r) {
+    case AlphiRole::CoWriter: return "co-writer";
+    case AlphiRole::Performer: return "performer";
+    case AlphiRole::Doctor: return "doctor";
+    case AlphiRole::Builder: return "builder";
+    case AlphiRole::SoundDesigner: return "sound designer";
+    case AlphiRole::None:
+    default: return "";
+    }
+}
+
 inline bool alphiSayBusy(AlphiSayPhase p) { return p == AlphiSayPhase::Building || p == AlphiSayPhase::Measuring; }
 
 inline bool alphiSayTurnOk(std::string const& t)
@@ -155,7 +192,7 @@ inline std::optional<AlphiSay> alphiSayFrom(std::string const& text, std::string
     if (!alphiSayTurnOk(turn) || !alphiSayTtlOk(ttlMs)) return std::nullopt;
     auto clean = alphiSayText(text);
     if (clean.empty()) return std::nullopt;
-    return AlphiSay { std::move(clean), *k, *p, turn, static_cast<std::int64_t>(ttlMs) };
+    return AlphiSay { std::move(clean), *k, *p, turn, static_cast<std::int64_t>(ttlMs), std::nullopt };
 }
 
 // The board's clock: steady, so a wall-clock jump never keeps a say up or drops it early. The handler and the
@@ -174,12 +211,14 @@ public:
         std::lock_guard<std::mutex> const lock(mutex);
         AlphiSaySlot slot { say.text, say.kind, say.phase, say.turn, nowMs + say.ttlMs };
         if (alphiSayBusy(say.phase)) {
-            if (finished(say.turn)) return false;
-            bool const changed = !sameVisible(activitySlot, slot, nowMs);
+            if (finished(say.turn)) return false; // a late refresh: neither the sparks nor the costume come back
+            bool const roleChanged = applyRole(say.role, nowMs);
+            bool const changed = !sameVisible(activitySlot, slot, nowMs) || roleChanged;
             activitySlot = std::move(slot);
             return changed;
         }
-        bool const changed = !sameVisible(lineSlot, slot, nowMs) || live(activitySlot, nowMs);
+        bool const roleChanged = applyRole(say.role, nowMs);
+        bool const changed = !sameVisible(lineSlot, slot, nowMs) || live(activitySlot, nowMs) || roleChanged;
         if (!finished(say.turn)) finishedTurns[nextFinished++ % finishedTurns.size()] = say.turn;
         lineSlot = std::move(slot);
         activitySlot.reset();
@@ -189,7 +228,39 @@ public:
     std::optional<AlphiSaySlot> activity(std::int64_t nowMs) const { return shown(activitySlot, nowMs); }
     std::optional<AlphiSaySlot> line(std::int64_t nowMs) const { return shown(lineSlot, nowMs); }
 
+    // The costume worn now (none when no say named one, none was asked, or the hold ran out).
+    AlphiRole role(std::int64_t nowMs) const
+    {
+        std::lock_guard<std::mutex> const lock(mutex);
+        return roleLocked(nowMs);
+    }
+
+    // The costume changed to a role within the last lineMs: the strip says it once (never for none).
+    bool roleJustChanged(std::int64_t nowMs) const
+    {
+        std::lock_guard<std::mutex> const lock(mutex);
+        return roleLocked(nowMs) != AlphiRole::None && nowMs >= roleChangedMs && nowMs - roleChangedMs < AlphiCostumeTiming::lineMs;
+    }
+
 private:
+    AlphiRole roleLocked(std::int64_t nowMs) const { return nowMs < roleUntilMs ? currentRole : AlphiRole::None; }
+
+    // Called under the lock. True when the worn costume changed.
+    bool applyRole(std::optional<AlphiRole> const& role, std::int64_t nowMs)
+    {
+        if (!role) return false;
+        AlphiRole const before = roleLocked(nowMs);
+        if (*role == AlphiRole::None) {
+            currentRole = AlphiRole::None;
+            roleUntilMs = 0;
+            return before != AlphiRole::None;
+        }
+        if (*role != before) roleChangedMs = nowMs;
+        currentRole = *role;
+        roleUntilMs = nowMs + AlphiCostumeTiming::holdMs;
+        return *role != before;
+    }
+
     bool finished(std::string const& turn) const
     {
         for (auto const& t : finishedTurns)
@@ -216,6 +287,9 @@ private:
     // The turns whose final line came (the last few): their busy refreshes are dropped. Turn ids are never empty.
     std::array<std::string, AlphiSayLimits::finishedTurnsKept> finishedTurns {};
     std::size_t nextFinished = 0;
+    AlphiRole currentRole = AlphiRole::None;
+    std::int64_t roleUntilMs = 0;
+    std::int64_t roleChangedMs = 0;
 };
 
 } // namespace mcp

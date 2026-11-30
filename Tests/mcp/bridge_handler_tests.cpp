@@ -7952,6 +7952,32 @@ void runAlphiSayCases(Harness& h, PluginProcessor& processor)
     CHECK(until([&] { auto x = board.line(now()); return x && x->turn == "asT4"; }, 2000));
     CHECK(until([&] { return !board.line(now()).has_value(); }, 2000));
 
+    // Costume night (2026-11-29): the optional role (capability alphi_say_role). Absent: the costume stays; a known word
+    // puts the item on; an unknown word or a non-string is none; a role never refuses a say.
+    CHECK(hasCap(h, "alphi_say_role", "as0r"));
+    CHECK(board.role(now()) == mcp::AlphiRole::None);
+    say(R"({"text":"measuring","kind":"busy","state":"measuring","turn":"asR1","ttlMs":3000,"role":"doctor"})");
+    CHECK(until([&] { return board.role(now()) == mcp::AlphiRole::Doctor; }, 2000));
+    CHECK(board.roleJustChanged(now()));
+    CHECK(nothingCameBack());
+    say(R"({"text":"silent at the output","kind":"fail","state":"idle","turn":"asR1","ttlMs":3000})");
+    CHECK(until([&] { auto x = board.line(now()); return x && x->turn == "asR1"; }, 2000));
+    CHECK(board.role(now()) == mcp::AlphiRole::Doctor); // no role field: the costume stays
+    say(R"({"text":"darker","kind":"plain","state":"idle","turn":"asR2","ttlMs":3000,"role":"sound-designer"})");
+    CHECK(until([&] { return board.role(now()) == mcp::AlphiRole::SoundDesigner; }, 2000));
+    say(R"({"text":"a wizard","kind":"plain","state":"idle","turn":"asR3","ttlMs":3000,"role":"wizard"})");
+    CHECK(until([&] { auto x = board.line(now()); return x && x->turn == "asR3"; }, 2000));
+    CHECK(board.role(now()) == mcp::AlphiRole::None); // unknown -> none, the say itself still shows
+    say(R"({"text":"built","kind":"plain","state":"idle","turn":"asR4","ttlMs":3000,"role":"builder"})");
+    CHECK(until([&] { return board.role(now()) == mcp::AlphiRole::Builder; }, 2000));
+    say(R"({"text":"number role","kind":"plain","state":"idle","turn":"asR5","ttlMs":3000,"role":7})");
+    CHECK(until([&] { auto x = board.line(now()); return x && x->turn == "asR5"; }, 2000));
+    CHECK(board.role(now()) == mcp::AlphiRole::None);
+    // a say that breaks the contract changes no costume either
+    say(R"({"text":"x","kind":"busy","state":"idle","turn":"asR6","ttlMs":3000,"role":"performer"})");
+    sleepMs(300);
+    CHECK(board.role(now()) == mcp::AlphiRole::None);
+
     // v2: a keyed fire-and-forget request ends with the router's unknown{no_reply_verb}, nothing else
     auto link = v2Connect();
     link->sendReq("AS1", "/pd/alphi_say", R"([{"t":"s","v":"{\"text\":\"v2 say\",\"kind\":\"plain\",\"state\":\"idle\",\"turn\":\"asT5\",\"ttlMs\":3000}"}])");

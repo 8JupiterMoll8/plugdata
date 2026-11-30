@@ -4,7 +4,7 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
-for t in bridge_safety_test handoff_test json_escape_test identity_rename_test identity_service_test registry_test worker_test v2_codec_test v2_router_test v2_store_test trace_taps_test ac_level_test sound_verdict_test wire_activity_test output_ceiling_test ceiling_console_test tab_token_test approval_state_test flow_provenance_test visible_tab_test alphi_test alphi_dock_test alphi_say_test alphi_gate_test stop_walk_test widget_ask_test widget_focus_test pill_dock_test talk_line_test widget_state_test widget_call_test widget_event_test pill_answer_test widget_rack_test refs_name_test ai_midi_voice_test ai_style_test ai_geometry_test copilot_talk_test ai_midi_timer_test ai_midi_face_test census_args_test overlay_store_test tab_split_test pill_motion_test frame_pacer_test refreshed_flag_test tag_book_test ai_cord_test symbol_budget_test; do
+for t in bridge_safety_test alphi_costume_test handoff_test json_escape_test identity_rename_test identity_service_test registry_test worker_test v2_codec_test v2_router_test v2_store_test trace_taps_test ac_level_test sound_verdict_test wire_activity_test output_ceiling_test ceiling_console_test tab_token_test approval_state_test flow_provenance_test visible_tab_test alphi_test alphi_dock_test alphi_say_test alphi_gate_test stop_walk_test widget_ask_test widget_focus_test pill_dock_test talk_line_test widget_state_test widget_call_test widget_event_test pill_answer_test widget_rack_test refs_name_test ai_midi_voice_test ai_style_test ai_geometry_test copilot_talk_test ai_midi_timer_test ai_midi_face_test census_args_test overlay_store_test tab_split_test pill_motion_test frame_pacer_test refreshed_flag_test tag_book_test ai_cord_test symbol_budget_test; do
   "${CXX:-g++}" -std=c++17 -Wall -Wextra -Werror -pthread -o "$out/$t" "$root/Tests/mcp/$t.cpp"
   "$out/$t"
 done
@@ -278,7 +278,7 @@ fi
 # which holds the /pd/alphi_say handler; from F3 also the strip, motion and say drawing: CanvasMcpAlphiStrip.cpp,
 # McpAlphiStrip.h, McpAlphiMotion.h) never names the flow switch or the
 # click on Alphi, comments included, and never takes the Pd lock or queues Pd work. Only the handler writes the board.
-sayFiles=("$root/Source/Mcp/McpAlphiSay.h" "$root/Source/Mcp/CanvasMcpAlphiSay.cpp" "$root/Source/Mcp/CanvasMcpAlphiStrip.cpp" \
+sayFiles=("$root/Source/Mcp/McpAlphiSay.h" "$root/Source/Mcp/McpAlphiCostume.h" "$root/Source/Mcp/CanvasMcpAlphiSay.cpp" "$root/Source/Mcp/CanvasMcpAlphiStrip.cpp" \
   "$root/Source/Mcp/McpAlphiStrip.h" "$root/Source/Mcp/McpAlphiMotion.h")
 for f in "${sayFiles[@]}"; do
   if [ ! -f "$f" ]; then
