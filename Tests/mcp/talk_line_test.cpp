@@ -99,6 +99,13 @@ void liveViewAndNarrowLines()
     CHECK(spellNoSubject.spellX == kTalkChipX);
     auto spellLong = talkLineLayout(300.0f, 0.0f, 40.0f, 900.0f);
     CHECK(spellLong.spellW <= 100.0f);
+    // a long subject and a spell on a narrow line: the words keep their 24 px, the chip gives way (review M2)
+    for (float const w : { 200.0f, 300.0f }) {
+        auto squeezed = talkLineLayout(w, 150.0f, 40.0f, 60.0f);
+        CHECK(squeezed.spellW > 0.0f);
+        CHECK(squeezed.textRight >= squeezed.textX);
+        CHECK(squeezed.textX + 24.0f <= (squeezed.hasEnter ? squeezed.enterX : w) + 0.01f || squeezed.spellW <= kTalkChipPadX * 2.0f + kTalkSpellMark + 4.0f + kTalkSpellXW + 0.01f);
+    }
     CHECK(answerNowMs() > 0);
 }
 

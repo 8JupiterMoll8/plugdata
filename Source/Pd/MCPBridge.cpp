@@ -661,6 +661,11 @@ void MCPBridge::stop()
     listenSocket.reset();
     commandWorker.stop(); // the running command finishes; queued ones are dropped
     setWidgetStateWatch(false); // after the last command: an `on` in flight must not survive the stop (the watch is off at start)
+    {
+        std::lock_guard<std::mutex> lock(toyLock); // the toy box: no server, no cards (the next handshake sends them again)
+        toyCards.clear();
+    }
+    toyRev.fetch_add(1, std::memory_order_acq_rel);
     sender.disconnect();
     sender.setUdpEnabled(false);
     active.store(false);

@@ -49,8 +49,8 @@ public:
     bool refresh(MCPBridge* bridge)
     {
         unsigned const rev = bridge ? bridge->toyCardsRevision() : 0u;
-        if (bridge == lastBridge && rev == lastRev)
-            return false;
+        if ((bridge == lastBridge && rev == lastRev) || dragging)
+            return false; // (never under a card in her hand: the next tick after the drop reads it)
         lastBridge = bridge;
         lastRev = rev;
         auto fresh = bridge ? bridge->getToyCards() : std::vector<mcp::toybox::Card> {};
@@ -110,7 +110,7 @@ public:
     void mouseDown(MouseEvent const& e) override
     {
         dragging = false;
-        pressed = mcp::toybox::cardAt(row, e.position.x, e.position.y);
+        pressed = (e.mods.isLeftButtonDown() && !e.mods.isPopupMenu()) ? mcp::toybox::cardAt(row, e.position.x, e.position.y) : -1;
     }
 
     void mouseDrag(MouseEvent const& e) override
@@ -130,12 +130,13 @@ public:
     {
         if (dragging) {
             dragging = false;
+            pressed = -1;
             setMouseCursor(MouseCursor::PointingHandCursor);
+            // last: the drop runs widget handlers (Lua) synchronously; nothing of this component is touched after it
             if (editor && editor->pd)
                 mcp::toyDragDrop(*editor->pd, e.getScreenPosition());
             else
                 mcp::toyDragCancel();
-            pressed = -1;
             return;
         }
         int const at = mcp::toybox::cardAt(row, e.position.x, e.position.y);

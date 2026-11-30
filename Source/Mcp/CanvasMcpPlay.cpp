@@ -178,7 +178,8 @@ void followThing(juce::Point<int> screen)
     Canvas* under = nullptr;
     auto* target = aiWidgetAt(screen, under);
     press.hover = target;
-    Canvas* drawOn = under ? under : (press.box ? outermostCanvas(press.box->cnv) : nullptr);
+    // over a widget aiWidgetAt leaves `under` empty: the ghost is drawn on the widget's canvas (a toy drag has no source box to fall back on)
+    Canvas* drawOn = under ? under : target ? outermostCanvas(target->cnv) : (press.box ? outermostCanvas(press.box->cnv) : nullptr);
     press.ghostCanvas = drawOn;
     if (drawOn) press.ghostAt = drawOn->getLocalPoint(nullptr, screen.toFloat());
     repaintGhost(); // the new one
@@ -429,6 +430,7 @@ bool CanvasMcpLayer::openSpellPill(juce::String const& name, juce::Point<int> sc
     auto const where = mcp::toybox::dropOn(false, box != nullptr, boxSelected, !frame.isEmpty() && frame.expanded(6.0f).contains(pos));
     if (where == mcp::toybox::DropOn::Nothing)
         return false;
+    bool const wasOpen = mcpSelectionPill && mcpSelectionPill->isVisible();
     if (where == mcp::toybox::DropOn::Box) {
         canvas.deselectAll();
         canvas.setSelected(box, true, false);
@@ -443,12 +445,16 @@ bool CanvasMcpLayer::openSpellPill(juce::String const& name, juce::Point<int> sc
     mcpPillSpell = name;
     updateSelectionPill();
     if (mcpSelectionPill && mcpSelectionPill->isVisible()) {
+        if (!wasOpen)
+            mcpSelectionPill->setText(juce::String(), false); // a fresh pill: no words left from an earlier one ride with the card
         mcpSelectionPill->grabKeyboardFocus();
         repaintCanvasView();
         return true;
     }
-    // no pill could open (a box is being typed in): nothing waits unseen, no selection lingers in Run
+    // no pill could open (a box is being typed in): nothing waits unseen, no selection lingers in Run, the box the card picked is let go
     mcpPillSpell = {};
+    if (where == mcp::toybox::DropOn::Box && !setPlay)
+        canvas.deselectAll();
     if (setPlay) {
         mcpPlaySelect = false;
         canvas.deselectAll();

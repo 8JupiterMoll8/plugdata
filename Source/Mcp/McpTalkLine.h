@@ -297,6 +297,14 @@ inline TalkLineLayout talkLineLayout(float w, float chipTextW, float laneW, floa
     l.enterX = l.hasEnter ? w - kTalkRightPad - kTalkEnterW : w;
     l.laneX = l.hasLane ? l.enterX - kTalkGap - laneW : l.enterX;
     float const right = l.hasLane || l.hasEnter ? l.laneX - kTalkGap : w - kTalkRightPad;
+    if (l.spellW > 0.0f) { // the words keep at least 24 px: the spell chip gives way (down to its mark and its x)
+        float const minSpell = kTalkChipPadX + kTalkSpellMark + 4.0f + kTalkSpellXW + kTalkChipPadX;
+        float const fit = right - 24.0f - kTalkGap - l.spellX;
+        if (l.spellW > fit) {
+            l.spellW = std::max(minSpell, fit);
+            l.textX = l.spellX + l.spellW + kTalkGap;
+        }
+    }
     l.textRight = std::max(l.textX, std::min(w - kTalkRightPad, std::max(l.textX + 24.0f, right))); // never past the pill's edge
     return l;
 }
