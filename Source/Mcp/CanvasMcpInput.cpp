@@ -387,6 +387,15 @@ std::optional<bool> CanvasMcpLayer::keyPressedEarly(KeyPress const& key)
 
 bool CanvasMcpLayer::keyPressedForCanvas(KeyPress const& key)
 {
+    // Fork night C (review M1/M2): a Play selection lives on a canvas in Run. A key that reaches the CANVAS (the pill does not have it) is
+    // playing, not editing: Escape ends the selection and is used up; any other key ends it too and goes on as in Run ([key], the
+    // widgets), so the canvas's arrow keys never move boxes and Tab never cycles a selection in Run.
+    if (mcpPlaySelect && getValue<bool>(canvas.locked)) {
+        bool const esc = key.getKeyCode() == juce::KeyPress::escapeKey;
+        mcpPillRequested = false;
+        dismissSelectionPill(); // clears mcpPlaySelect and the selection
+        if (esc) return true;
+    }
     // Paste slot: Esc cancels the waiting frame.
     if (mcpImageSlotActive && key.getKeyCode() == juce::KeyPress::escapeKey) {
         mcpImageSlotActive = false;

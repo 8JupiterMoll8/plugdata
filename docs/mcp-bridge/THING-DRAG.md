@@ -7,7 +7,8 @@ C++: `Source/Mcp/McpPlayMode.h`, `Source/Mcp/McpThingDrag.h` (both unit-tested),
 
 ## Part 1: Play mode (nothing to do in Lua)
 
-Play = Run + two hand moves. A canvas in Run shows a small yellow **Play** badge in its bottom-left corner (fixed screen size); a click turns
+Play = Run + two hand moves, and it exists only while this PlugData's MCP bridge serves (with Alphi; a plain session keeps its Run).
+A canvas in Run shows a small yellow **Play** badge in its bottom-left corner (fixed screen size); a click turns
 Play off (the badge then reads **Run**, paper) and on again. On by default, for this run of PlugData; nothing is written into a patch or the
 settings. Edit, Ctrl+E, the Edit/Run button and presentation mode are exactly as before.
 
@@ -146,3 +147,9 @@ end
 - No fly-back or landing blink animation (v57 "the place it lands blinks once"): the widget can blink its own spot on `drop` / `dragged`.
 - A widget inside a NON graph-on-parent wrapper is not a target (its address is the wrapper's: nobody matches, `none`).
 - Escape does not cancel a drag yet; letting go on the glass does.
+- Trust: any pd-lua box that holds the mouse may start a drag, and any object in the process may say `took`; this is in-process trust,
+  like `ai-ask`. Nothing of it reaches the AI.
+- A start that arrives (50 ms pump) after she let go and pressed the SAME widget again binds to the new press (it is matched by address
+  only). Rare; the widget sees `dragged` for a thing it started, so nothing is lost.
+- A key on the canvas while a Play selection is up (the pill does not have the keys) ends the selection; Escape is used up, any other key
+  goes on to the patch as in Run. Arrow keys never move boxes in Run.

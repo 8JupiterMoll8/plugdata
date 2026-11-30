@@ -201,9 +201,17 @@ void commitMove(Object& o, int dx, int dy)
     if (c->editor) c->editor->updateCommandStatus();
 }
 
+// Play exists with Alphi: only while this PlugData's MCP bridge serves (review M4: a plain PlugData session keeps its Run as it was).
+bool bridgeServes(Canvas const* c)
+{
+    if (!c || !c->pd || !c->pd->getMcp()) return false;
+    auto* bridge = c->pd->getMcp()->getMCPBridge();
+    return bridge && bridge->isRunning();
+}
+
 bool playHoldsOn(Canvas const* c)
 {
-    return c && mcp::play::active(playOn, getValue<bool>(c->locked), getValue<bool>(c->presentationMode), c->isGraph);
+    return c && mcp::play::active(playOn, getValue<bool>(c->locked), getValue<bool>(c->presentationMode), c->isGraph) && bridgeServes(c);
 }
 
 // Dashes as segments (a NanoVG dashed stroke does not show on a rect in this fork: night A's lesson).
@@ -274,8 +282,10 @@ bool mcp::luaMouse(LuaMouse kind, ObjectBase& box, juce::MouseEvent const& e)
                 return true;
             }
             auto const at = o->cnv->getLocalPoint(nullptr, e.getScreenPosition().toFloat());
-            if (press.handle.drag(at.x, at.y) == mcp::play::HandleStep::Move)
+            if (press.handle.drag(at.x, at.y) == mcp::play::HandleStep::Move) {
+                o->isObjectMouseActive = true; // a synchronise mid-move must not snap it back (Object::updateBounds; review M3)
                 o->setTopLeftPosition(press.moveFrom + juce::Point<int>(juce::roundToInt(press.handle.offsetX()), juce::roundToInt(press.handle.offsetY())));
+            }
             return true;
         }
         if (press.armed && press.box.getComponent() == &box) {
@@ -291,6 +301,7 @@ bool mcp::luaMouse(LuaMouse kind, ObjectBase& box, juce::MouseEvent const& e)
             auto* o = press.moving.getComponent();
             auto const at = o && o->cnv ? o->cnv->getLocalPoint(nullptr, e.getScreenPosition().toFloat()) : juce::Point<float>();
             auto const step = press.handle.up(at.x, at.y);
+            if (o) o->isObjectMouseActive = false;
             if (step == mcp::play::HandleStep::Click && press.pressEvent && press.box.getComponent() == &box) {
                 // the press was a click: the widget gets it now, press then release (a button in the strip still works)
                 auto const down = *press.pressEvent;
@@ -315,9 +326,10 @@ bool mcp::luaMouse(LuaMouse kind, ObjectBase& box, juce::MouseEvent const& e)
             endThing();
             press.box = nullptr;
             press.ptr = 0;
+            SafeBox self(&box);
             if (auto* bridge = box.pd->getMcp()->getMCPBridge())
                 bridge->deliverThingDrop(start, addressOf(target), local.x, local.y);
-            return false; // and then the widget's own mouse_up, as usual
+            return self.getComponent() == nullptr; // the box went away in a handler: LuaObject::mouseUp must not touch it; else its own mouse_up, as usual
         }
         press.box = nullptr;
         press.ptr = 0;
@@ -354,7 +366,7 @@ bool CanvasMcpLayer::playSwitchOn()
 
 juce::Rectangle<float> CanvasMcpLayer::playBadgeRect() const
 {
-    if (!canvas.viewport || canvas.isGraph || !getValue<bool>(canvas.locked) || getValue<bool>(canvas.presentationMode))
+    if (!canvas.viewport || canvas.isGraph || !getValue<bool>(canvas.locked) || getValue<bool>(canvas.presentationMode) || !bridgeServes(&canvas))
         return {};
     auto const view = canvas.viewport->getViewArea();
     auto const r = mcp::play::badgeRect({ view.getX(), view.getY(), view.getWidth(), view.getHeight() }, getValue<float>(canvas.zoomScale));
@@ -444,6 +456,10 @@ bool CanvasMcpLayer::playMouseUp(MouseEvent const& e)
     if (mcpSelectionPill && mcpSelectionPill->isVisible()) {
         mcpSelectionPill->setText(juce::String(), false);
         mcpSelectionPill->grabKeyboardFocus();
+    } else if (mcpPlaySelect) {
+        // no pill could open (a box is being typed in): no selection may linger in Run (review M2)
+        mcpPlaySelect = false;
+        canvas.deselectAll();
     }
     repaintCanvasView();
     return true;
@@ -543,6 +559,7 @@ void CanvasMcpLayer::playCanvasGone()
     if (press.ghostCanvas.getComponent() == &canvas)
         press.ghostCanvas = nullptr;
     if (auto* o = press.moving.getComponent(); o && o->cnv == &canvas) {
+        o->isObjectMouseActive = false;
         press.handle.cancel();
         press.moving = nullptr;
         press.pressEvent.reset();
