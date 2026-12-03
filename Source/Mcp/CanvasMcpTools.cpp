@@ -604,7 +604,7 @@ Rectangle<float> CanvasMcpLayer::zoomFitRegion(bool const presentation) const
         if (!o)
             continue;
         auto const b = o->getBounds().toFloat();
-        boxes.push_back({ { b.getX(), b.getY(), b.getWidth(), b.getHeight() }, o->isVisible() });
+        boxes.push_back({ { b.getX(), b.getY(), b.getWidth(), b.getHeight() }, o->isVisible(), o->isSelected() });
     }
     auto const r = mcp::zoomfit::region(boxes, static_cast<float>(canvas.canvasOrigin.x), static_cast<float>(canvas.canvasOrigin.y), presentation);
     return { r.x, r.y, r.w, r.h };

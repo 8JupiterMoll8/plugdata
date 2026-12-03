@@ -4,7 +4,9 @@
 //    regions, the toy-box ghost are painted by the MCP layer or sit beside the objects: they are never handed in);
 //  - a hidden or degenerate box (zero size, NaN, infinite) is dropped, so one stray box cannot pull the fit away;
 //  - presentation mode keeps upstream's rule (the origin square only);
-//  - an empty canvas falls back to the origin square, as before.
+//  - an empty canvas falls back to the origin square, as before;
+//  - night 2026-12-03: when something is selected, the fit frames the selection (the union of the selected boxes that count),
+//    else all objects. A selected box that does not count (hidden, degenerate) is not a selection.
 // Build + run: scripts/test-bridge-safety.sh
 #include "../../Source/Mcp/McpZoomFit.h"
 
@@ -94,6 +96,62 @@ void negativeAndMixedPositions()
     CHECK(same(region(boxes, kOx, kOy, false), { kOx - 400, kOy - 300, 380, 120 }));
 }
 
+void selectionIsFramedWhenSomethingIsSelected()
+{
+    std::vector<Box> const boxes = {
+        { { kOx + 100, kOy + 100, 50, 20 }, true, false },
+        { { kOx + 400, kOy + 300, 60, 24 }, true, true },
+        { { kOx + 500, kOy + 340, 40, 20 }, true, true },
+        { { kOx + 900, kOy + 900, 80, 20 }, true, false },
+    };
+    CHECK(same(region(boxes, kOx, kOy, false), { kOx + 400, kOy + 300, 140, 60 })); // the two selected, nothing else
+}
+
+void nothingSelectedFramesAll()
+{
+    std::vector<Box> const boxes = {
+        { { kOx + 100, kOy + 100, 50, 20 }, true, false },
+        { { kOx + 400, kOy + 300, 60, 24 }, true, false },
+    };
+    CHECK(same(region(boxes, kOx, kOy, false), { kOx + 100, kOy + 100, 360, 224 }));
+}
+
+void aSelectedBoxThatDoesNotCountIsNoSelection()
+{
+    float const nan = std::numeric_limits<float>::quiet_NaN();
+    std::vector<Box> const boxes = {
+        { { kOx + 100, kOy + 100, 50, 20 }, true, false },
+        { { kOx + 400, kOy + 300, 60, 24 }, false, true }, // selected but hidden
+        { { nan, kOy, 20, 20 }, true, true },              // selected but degenerate
+        { { kOx + 700, kOy, 0, 20 }, true, true },         // selected but no area
+    };
+    CHECK(same(region(boxes, kOx, kOy, false), { kOx + 100, kOy + 100, 50, 20 })); // all (the one that counts), not the stray selection
+}
+
+void everythingSelectedIsTheSameAsAll()
+{
+    std::vector<Box> const boxes = {
+        { { kOx + 100, kOy + 100, 50, 20 }, true, true },
+        { { kOx + 400, kOy + 300, 60, 24 }, true, true },
+    };
+    CHECK(same(region(boxes, kOx, kOy, false), { kOx + 100, kOy + 100, 360, 224 }));
+}
+
+void presentationIgnoresTheSelection()
+{
+    std::vector<Box> const boxes = { { { kOx + 300, kOy + 100, 60, 24 }, true, true } };
+    CHECK(same(region(boxes, kOx, kOy, true), { kOx, kOy, kOriginSide, kOriginSide }));
+}
+
+void oneSelectedBoxIsFramedAlone()
+{
+    std::vector<Box> const boxes = {
+        { { kOx + 100, kOy + 100, 50, 20 }, true, false },
+        { { kOx + 400, kOy + 300, 60, 24 }, true, true },
+    };
+    CHECK(same(region(boxes, kOx, kOy, false), { kOx + 400, kOy + 300, 60, 24 }));
+}
+
 } // namespace
 
 int main()
@@ -104,6 +162,12 @@ int main()
     emptyCanvasFallsBackToTheOriginSquare();
     presentationKeepsUpstreamsRule();
     negativeAndMixedPositions();
+    selectionIsFramedWhenSomethingIsSelected();
+    nothingSelectedFramesAll();
+    aSelectedBoxThatDoesNotCountIsNoSelection();
+    everythingSelectedIsTheSameAsAll();
+    presentationIgnoresTheSelection();
+    oneSelectedBoxIsFramedAlone();
     if (failures) {
         std::printf("zoom_fit_test: %d FAILED\n", failures);
         return 1;

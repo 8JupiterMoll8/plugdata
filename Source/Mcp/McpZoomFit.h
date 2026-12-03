@@ -15,6 +15,9 @@
 // objects) and are never boxes of `Canvas::objects`: they are not handed in, and this file has no way to count them.
 // Presentation mode and a canvas with no usable box keep upstream's rule (the origin square), so the fit never has an
 // empty region.
+//
+// Night 2026-12-03 (owner): when something is selected, the fit frames the SELECTION (the union of the selected boxes that
+// count), else all objects. A selected box that does not count (hidden, degenerate) is no selection: the fit then frames all.
 
 #pragma once
 
@@ -32,6 +35,7 @@ struct Rect {
 struct Box {
     Rect rect;
     bool shown = true;
+    bool selected = false; // the artist's selection (Object::isSelected); frames only the selection when any counting box has it
 };
 
 constexpr float kOriginSide = 20.0f; // upstream's origin square (the fallback region)
@@ -52,17 +56,21 @@ inline Rect originSquare(float originX, float originY)
     return { originX, originY, kOriginSide, kOriginSide };
 }
 
-// The region to frame, before the margin: the union of the boxes that count; the origin square for presentation mode and
-// for a canvas with no box that counts.
+// The region to frame, before the margin: the union of the selected boxes that count when there are any, else of all the
+// boxes that count; the origin square for presentation mode and for a canvas with no box that counts.
 inline Rect region(std::vector<Box> const& objects, float originX, float originY, bool presentation)
 {
     if (presentation)
         return originSquare(originX, originY);
 
+    bool anySelected = false;
+    for (auto const& o : objects)
+        anySelected = anySelected || (o.selected && counts(o));
+
     bool any = false;
     float left = 0, top = 0, right = 0, bottom = 0;
     for (auto const& o : objects) {
-        if (!counts(o))
+        if (!counts(o) || (anySelected && !o.selected))
             continue;
         float const r = o.rect.x + o.rect.w;
         float const b = o.rect.y + o.rect.h;
