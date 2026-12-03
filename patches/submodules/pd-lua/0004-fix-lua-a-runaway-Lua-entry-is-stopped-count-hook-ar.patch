@@ -1,0 +1,348 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alphi <alphi@starchaser.local>
+Date: Thu, 3 Dec 2026 21:16:04 +0100
+Subject: [PATCH] fix(lua): a runaway Lua entry is stopped (count hook around
+ every C-to-Lua call)
+
+pd-lua ran every widget callback (message, clock, receive, paint, mouse, constructor, file load) on Pd's thread with no limit:
+`while true do end` in a generated widget hung PlugData and stopped the audio. Every lua_pcall that enters user-reachable Lua
+now goes through pdlua_guard_pcall (Source/Pd/PdLuaGuard.h in the fork): a Lua count hook with a per-entry budget (50 M VM
+instructions, about 0.5 s; 2 M for the audio perform). Past it the hook raises "runaway: stopped after N instructions in
+CLASS:KIND (at file:line)", lua_pcall returns, mylua_error prints it on the console and the object stays.
+
+- a perform that trips mutes its object (t_pdlua.runaway_muted, silence on the outlets) until the next dsp rebuild
+- the LuaJIT flavour (.pd_luajit, LUA_USE_JIT) keeps plain lua_pcall: compiled traces never call a count hook
+- pd.lua's own boot chunk at state creation stays a plain lua_pcall (bundled code)
+---
+ pdlua.c            | 71 +++++++++++++++++++++++++++++++++-------------
+ pdlua.h            |  1 +
+ pdlua_gfx.h        |  4 +--
+ pdlua_properties.h | 12 ++++----
+ 4 files changed, 61 insertions(+), 27 deletions(-)
+
+diff --git a/pdlua.c b/pdlua.c
+index 18e9525..351eed9 100644
+--- a/pdlua.c
++++ b/pdlua.c
+@@ -115,6 +115,18 @@
+ # define PDLUA_DEBUG3 PDLUA_DEBUG
+ #endif
+ 
++#if LUA_USE_JIT
++/* The LuaJIT flavour (.pd_luajit) is left unguarded on purpose (compiled traces never call a count hook, and the flavour
++   exists for its speed): the guard calls are plain lua_pcall there. */
++# define pdlua_guard_pcall(L, nargs, nresults, audio, cls, kind, sel) lua_pcall((L), (nargs), (nresults), 0)
++# define pdlua_guard_tripped() 0
++#else
++/* Every call from C into Lua goes through pdlua_guard_pcall: a count hook that stops a runaway loop (PdLuaGuard.h) */
++# include "../../Source/Pd/PdLuaGuard.h"
++#endif
++/* the class name of a pd-lua object, for the runaway message (NULL if unknown) */
++#define PDLUA_CLASS_NAME(o) ((o) && (o)->pdlua_class ? (o)->pdlua_class->c_name->s_name : NULL)
++
+ #include "pdlua_gfx.h"
+ #include "pdlua_properties.h"
+ 
+@@ -742,7 +754,7 @@ static t_pdlua *pdlua_new
+     lua_getglobal(__L(), "pd");
+     lua_getfield(__L(), -1, "_checkbase");
+     lua_pushstring(__L(), s->s_name);
+-    lua_pcall(__L(), 1, 1, 0);
++    pdlua_guard_pcall(__L(), 1, 1, 0, s->s_name, "checkbase", NULL);
+     int needs_base = lua_toboolean(__L(), -1);
+     lua_pop(__L(), 1); /* pop boolean */
+     /* have to load the .pd_lua file for basename if another class is owning it */
+@@ -787,7 +799,7 @@ static t_pdlua *pdlua_new
+             }
+             else
+             {
+-                if (lua_pcall(__L(), 0, LUA_MULTRET, 0))
++                if (pdlua_guard_pcall(__L(), 0, LUA_MULTRET, 0, s->s_name, "load", NULL))
+                 {
+                     mylua_error(__L(), NULL, NULL);
+                     close(fd);
+@@ -817,7 +829,7 @@ static t_pdlua *pdlua_new
+     lua_pushstring(__L(), s->s_name);
+     pdlua_pushatomtable(argc, argv);
+     PDLUA_DEBUG("pdlua_new: before lua_pcall(L, 2, 1, 0) stack top %d", lua_gettop(__L()));
+-    if (lua_pcall(__L(), 2, 1, 0))
++    if (pdlua_guard_pcall(__L(), 2, 1, 0, s->s_name, "constructor", NULL))
+     {
+         mylua_error(__L(), NULL, "constructor");
+         lua_pop(__L(), 1); /* pop the global "pd" */
+@@ -862,7 +874,7 @@ static t_pdlua *pdlua_new
+             lua_getfield(__L(), -1, "_constructor");
+             lua_pushstring(__L(), s->s_name);
+             pdlua_pushatomtable(argc, argv);
+-            if (lua_pcall(__L(), 2, 1, 0))
++            if (pdlua_guard_pcall(__L(), 2, 1, 0, s->s_name, "constructor", NULL))
+             {
+                 mylua_error(__L(), NULL, "constructor");
+                 lua_pop(__L(), 1);
+@@ -888,7 +900,7 @@ static void pdlua_free( t_pdlua *o /**< The object to destruct. */)
+     lua_getglobal(__L(), "pd");
+     lua_getfield (__L(), -1, "_destructor");
+     lua_pushlightuserdata(__L(), o);
+-    if (lua_pcall(__L(), 1, 0, 0))
++    if (pdlua_guard_pcall(__L(), 1, 0, 0, PDLUA_CLASS_NAME(o), "destructor", NULL))
+     {
+         mylua_error(__L(), NULL, "destructor");
+     }
+@@ -1181,7 +1193,7 @@ static void pdlua_menu_open(t_pdlua *o)
+     lua_getglobal(__L(), "pd");
+     lua_getfield(__L(), -1, "_whoami");
+     lua_pushlightuserdata(__L(), o);
+-    if (lua_pcall(__L(), 1, 1, 0))
++    if (pdlua_guard_pcall(__L(), 1, 1, 0, PDLUA_CLASS_NAME(o), "whoami", NULL))
+     {
+         mylua_error(__L(), NULL, "whoami");
+         lua_pop(__L(), 1); /* pop the global "pd" */
+@@ -1248,11 +1260,27 @@ static void pdlua_menu_open(t_pdlua *o)
+     PDLUA_DEBUG("pdlua_menu_open end. stack top is %d", lua_gettop(__L()));
+ }
+ 
++/* silence on every signal outlet (a muted or tripped perform leaves no stale block behind) */
++static void pdlua_perform_silence(t_pdlua *o, int blocksize, t_float **sig_vecs)
++{
++    for (int i = 0; i < o->sigoutlets; i++)
++    {
++        int nchans = o->sig_nchans[o->siginlets + i];
++        memset(sig_vecs[o->siginlets + i], 0, (size_t)blocksize * (size_t)nchans * sizeof(t_float));
++    }
++}
++
+ static t_int *pdlua_perform(t_int *w){
+     t_pdlua *o = (t_pdlua *)(w[1]);
+     int blocksize = (int)(w[2]);
+     t_float **sig_vecs = (t_float **)(w + 3);
+ 
++    if (o->runaway_muted) /* its perform ran away earlier: silent until the next dsp rebuild (pdlua_dsp) */
++    {
++        pdlua_perform_silence(o, blocksize, sig_vecs);
++        return w + o->siginlets + o->sigoutlets + 3;
++    }
++
+     PDLUA_DEBUG("pdlua_perform: stack top %d", lua_gettop(__L()));
+     lua_getglobal(__L(), "pd");
+     lua_getfield (__L(), -1, "_perform_dsp");
+@@ -1273,10 +1301,14 @@ static t_int *pdlua_perform(t_int *w){
+         }
+     }
+ 
+-    if (lua_pcall(__L(), 1 + o->siginlets, o->sigoutlets, 0))
++    if (pdlua_guard_pcall(__L(), 1 + o->siginlets, o->sigoutlets, 1, PDLUA_CLASS_NAME(o), "perform", NULL))
+     {
++        if (pdlua_guard_tripped())
++            o->runaway_muted = 1;
+         mylua_error(__L(), o, "perform");
+         lua_pop(__L(), 1); /* pop the global pd */
++        if (o->runaway_muted)
++            pdlua_perform_silence(o, blocksize, sig_vecs);
+         return w + o->siginlets + o->sigoutlets + 3;
+     }
+ 
+@@ -1329,6 +1361,7 @@ static void pdlua_dsp(t_pdlua *x, t_signal **sp){
+     int sum = x->siginlets + x->sigoutlets;
+     if(sum == 0) return;
+     x->sig_warned = 0;
++    x->runaway_muted = 0; /* the dsp chain is rebuilt: its perform gets another chance */
+     int blocksize = (int)sp[0]->s_n;
+     x->sp = sp; // prepare for Lua signal_setmultiout
+ 
+@@ -1359,7 +1392,7 @@ static void pdlua_dsp(t_pdlua *x, t_signal **sp){
+         lua_settable(__L(), -3);
+     }
+ 
+-    if (lua_pcall(__L(), 4, 0, 0))
++    if (pdlua_guard_pcall(__L(), 4, 0, 0, PDLUA_CLASS_NAME(x), "dsp", NULL))
+         mylua_error(__L(), x, "dsp");
+ 
+     lua_pop(__L(), 1); /* pop the global "pd" */
+@@ -2195,7 +2228,7 @@ static void pdlua_dispatch
+     lua_pushstring(__L(), s->s_name);
+     pdlua_pushatomtable(argc, argv);
+ 
+-    if (lua_pcall(__L(), 4, 0, 0))
++    if (pdlua_guard_pcall(__L(), 4, 0, 0, PDLUA_CLASS_NAME(o), "dispatcher", s->s_name))
+     {
+         mylua_error(__L(), o, "dispatcher");
+     }
+@@ -2223,7 +2256,7 @@ static void pdlua_receivedispatch
+     lua_pushstring(__L(), s->s_name);
+     pdlua_pushatomtable(argc, argv);
+ 
+-    if (lua_pcall(__L(), 3, 0, 0))
++    if (pdlua_guard_pcall(__L(), 3, 0, 0, PDLUA_CLASS_NAME(r->owner), "receive dispatcher", s->s_name))
+     {
+         mylua_error(__L(), r->owner, "receive dispatcher");
+     }
+@@ -2241,7 +2274,7 @@ static void pdlua_clockdispatch( t_pdlua_proxyclock *clock)
+     lua_getfield (__L(), -1, "_clockdispatch");
+     lua_pushlightuserdata(__L(), clock);
+ 
+-    if (lua_pcall(__L(), 1, 0, 0))
++    if (pdlua_guard_pcall(__L(), 1, 0, 0, PDLUA_CLASS_NAME(clock->owner), "clock dispatcher", NULL))
+     {
+         mylua_error(__L(), clock->owner, "clock dispatcher");
+     }
+@@ -2805,7 +2838,7 @@ static void pdlua_setrequirepath
+     lua_pushstring(L, "_setrequirepath");
+     lua_gettable(L, -2);
+     lua_pushstring(L, path);
+-    if (lua_pcall(L, 1, 0, 0) != 0)
++    if (pdlua_guard_pcall(L, 1, 0, 0, NULL, "setrequirepath", NULL) != 0)
+     {
+         mylua_error(L, NULL, "setrequirepath");
+     }
+@@ -2822,7 +2855,7 @@ static void pdlua_clearrequirepath
+     lua_getglobal(L, "pd");
+     lua_pushstring(L, "_clearrequirepath");
+     lua_gettable(L, -2);
+-    if (lua_pcall(L, 0, 0, 0) != 0)
++    if (pdlua_guard_pcall(L, 0, 0, 0, NULL, "clearrequirepath", NULL) != 0)
+     {
+         mylua_error(L, NULL, "clearrequirepath");
+     }
+@@ -2877,7 +2910,7 @@ static int pdlua_dofilex(lua_State *L)
+                 }
+                 else
+                 {
+-                    if (lua_pcall(L, 0, LUA_MULTRET, 0))
++                    if (pdlua_guard_pcall(L, 0, LUA_MULTRET, 0, NULL, "dofile", filename))
+                     {
+                         mylua_error(L, NULL, NULL);
+                         close(fd);
+@@ -2948,7 +2981,7 @@ static int pdlua_dofile(lua_State *L)
+                 }
+                 else
+                 {
+-                    if (lua_pcall(L, 0, LUA_MULTRET, 0))
++                    if (pdlua_guard_pcall(L, 0, LUA_MULTRET, 0, NULL, "dofile", filename))
+                     {
+                         mylua_error(L, NULL, NULL);
+                         close(fd);
+@@ -3210,9 +3243,9 @@ static int pdlua_loader_fromfd
+     char filename[MAXPDSTRING];
+     snprintf(filename, MAXPDSTRING, "%s.pd_lua", name);
+ #if LUA_VERSION_NUM < 502
+-    if (lua_load(__L(), pdlua_reader, &reader, filename) || lua_pcall(__L(), 0, 0, 0))
++    if (lua_load(__L(), pdlua_reader, &reader, filename) || pdlua_guard_pcall(__L(), 0, 0, 0, name, "load", NULL))
+ #else // 5.2 style
+-    if (lua_load(__L(), pdlua_reader, &reader, filename, NULL) || lua_pcall(__L(), 0, 0, 0))
++    if (lua_load(__L(), pdlua_reader, &reader, filename, NULL) || pdlua_guard_pcall(__L(), 0, 0, 0, name, "load", NULL))
+ #endif // LUA_VERSION_NUM < 502
+     {
+       mylua_error(__L(), NULL, NULL);
+@@ -3243,7 +3276,7 @@ static int pdlua_class_loaded(const char *name)
+         if (lua_isfunction(L, -1))
+         {
+             lua_pushstring(L, name);
+-            if (!lua_pcall(L, 1, 1, 0))
++            if (!pdlua_guard_pcall(L, 1, 1, 0, name, "resolve", NULL))
+                 result = lua_isstring(L, -1);
+         }
+     }
+@@ -3423,7 +3456,7 @@ static int init_pdlua_environment(lua_State* L, const char* datadir)
+     PDLUA_DEBUG("pdlua lua_load returned %d", result);
+ 
+     if (result == 0) {
+-        result = lua_pcall(L, 0, 0, 0);
++        result = lua_pcall(L, 0, 0, 0); /* pd.lua boot chunk at state creation: our own bundled code, left unguarded */
+         PDLUA_DEBUG("pdlua lua_pcall returned %d", result);
+     }
+ 
+diff --git a/pdlua.h b/pdlua.h
+index 5caafe5..5bf4f75 100644
+--- a/pdlua.h
++++ b/pdlua.h
+@@ -125,6 +125,7 @@ typedef struct pdlua
+     t_class                 *pdlua_class;     // Holds our class pointer.
+     t_class                 *pdlua_class_gfx; // Holds our gfx class pointer.
+     t_signal                **sp;             // Array of signal pointers for multichannel audio.
++    int                     runaway_muted;    // perform tripped the runaway guard (PdLuaGuard.h): silent until the next dsp rebuild.
+ } t_pdlua;
+ 
+ static lua_State* __L();
+diff --git a/pdlua_gfx.h b/pdlua_gfx.h
+index 1762aa3..09a7a3c 100644
+--- a/pdlua_gfx.h
++++ b/pdlua_gfx.h
+@@ -136,7 +136,7 @@ static void pdlua_gfx_repaint_do(t_pdlua *o, int firsttime, int layer) {
+     lua_pushlightuserdata(__L(), o);
+     lua_pushinteger(__L(), layer);
+ 
+-    if (lua_pcall(__L(), 2, 0, 0))
++    if (pdlua_guard_pcall(__L(), 2, 0, 0, PDLUA_CLASS_NAME(o), "repaint", NULL))
+     {
+         mylua_error(__L(), o, "repaint");
+     }
+@@ -219,7 +219,7 @@ static void pdlua_gfx_mouse_event(t_pdlua *o, int x, int y, int type) {
+     lua_pushinteger(__L(), y);
+     lua_pushinteger(__L(), type);
+ 
+-    if (lua_pcall(__L(), 4, 0, 0))
++    if (pdlua_guard_pcall(__L(), 4, 0, 0, PDLUA_CLASS_NAME(o), "mouseevent", NULL))
+     {
+         mylua_error(__L(), o, "mouseevent");
+     }
+diff --git a/pdlua_properties.h b/pdlua_properties.h
+index dd39486..9cb5fd9 100644
+--- a/pdlua_properties.h
++++ b/pdlua_properties.h
+@@ -193,7 +193,7 @@ static void pdlua_properties(t_gobj *z, t_glist *MAYBE_UNUSED(owner))
+     luaL_getmetatable(L, "PropertiesContext");
+     lua_setmetatable(L, -2);
+ 
+-    if (lua_pcall(L, 2, 1, 0))
++    if (pdlua_guard_pcall(L, 2, 1, 0, PDLUA_CLASS_NAME(pdlua), "properties", NULL))
+     {
+         mylua_error(L, pdlua, "properties");
+         return;
+@@ -300,7 +300,7 @@ static void pdlua_properties_receiver(t_pdlua *o, t_symbol *MAYBE_UNUSED(s), int
+         }
+     }
+ 
+-    if (lua_pcall(__L(), 3, 0, 0))
++    if (pdlua_guard_pcall(__L(), 3, 0, 0, PDLUA_CLASS_NAME(o), "set_properties", NULL))
+     {
+         mylua_error(__L(), o, "_set_properties");
+         return;
+@@ -356,7 +356,7 @@ static void pdlua_properties(t_gobj *z, t_glist *MAYBE_UNUSED(owner)) {
+     luaL_getmetatable(L, "PropertiesContext");
+     lua_setmetatable(L, -2);
+ 
+-    if (lua_pcall(L, 2, 0, 0))
++    if (pdlua_guard_pcall(L, 2, 0, 0, PDLUA_CLASS_NAME(pdlua), "properties", NULL))
+     {
+         gui_end_array();
+         gui_end_vmess();
+@@ -419,7 +419,7 @@ static void pdlua_properties(t_gobj *z, t_glist *MAYBE_UNUSED(owner)) {
+     luaL_getmetatable(L, "PropertiesContext");
+     lua_setmetatable(L, -2);
+ 
+-    if (lua_pcall(L, 2, 0, 0))
++    if (pdlua_guard_pcall(L, 2, 0, 0, PDLUA_CLASS_NAME(pdlua), "properties", NULL))
+     {
+         mylua_error(L, pdlua, "properties");
+         return;
+@@ -1041,7 +1041,7 @@ static void pdlua_properties_apply(t_pdlua *o)
+                 lua_pushstring(L, atom_getsymbol(&entry->argv[0])->s_name);
+         }
+ 
+-        if (lua_pcall(L, 3, 0, 0))
++        if (pdlua_guard_pcall(L, 3, 0, 0, PDLUA_CLASS_NAME(o), "set_properties", NULL))
+         {
+             mylua_error(L, o, "_set_properties");
+         }
+@@ -1134,7 +1134,7 @@ static void pdlua_properties_receiver(t_pdlua *o, t_symbol *MAYBE_UNUSED(s), int
+                 lua_pushstring(L, atom_getsymbol(value)->s_name);
+         }
+ 
+-        if (lua_pcall(L, 3, 0, 0))
++        if (pdlua_guard_pcall(L, 3, 0, 0, PDLUA_CLASS_NAME(o), "set_properties", NULL))
+         {
+             mylua_error(L, o, "_set_properties");
+         }
+-- 
+2.34.1
+

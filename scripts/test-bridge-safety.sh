@@ -23,6 +23,22 @@ if [ ! -f "$root/Libraries/nanovg/src/nanovg_async.h" ]; then
 fi
 "${CXX:-g++}" -std=c++20 -Wall -Wextra -Werror -pthread -o "$out/nvg_backlog_test" "$nvg_src"
 "$out/nvg_backlog_test"
+# G1 (2026-12-03): the pd-lua runaway guard (Source/Pd/PdLuaGuard.h, header-only) against the REAL Lua 5.5 pd-lua ships. The Lua
+# sources come from the pd-lua checkout, or (the usual case: the fork has no submodule checkout) from the build clone's
+# (PLUGDATA_LUA_DIR overrides: a directory holding lua.h and onelua.c). Lua is compiled once as C into the temp dir.
+lua_dir="${PLUGDATA_LUA_DIR:-}"
+if [ -z "$lua_dir" ]; then
+  for c in "$root/Libraries/pd-lua/luas/lua" "${PLUGDATA_BUILD_CLONE:-$root/../plugdata-p31-build}/Libraries/pd-lua/luas/lua"; do
+    [ -f "$c/onelua.c" ] && lua_dir="$c" && break
+  done
+fi
+if [ -z "$lua_dir" ] || [ ! -f "$lua_dir/onelua.c" ]; then
+  echo "test-bridge-safety: no Lua 5.5 sources for lua_guard_test (set PLUGDATA_LUA_DIR to Libraries/pd-lua/luas/lua of a checkout or build clone)" >&2
+  exit 1
+fi
+"${CC:-gcc}" -O2 -c -DMAKE_LIB -DLUA_USE_LINUX -I"$lua_dir" "$lua_dir/onelua.c" -o "$out/lua55lib.o"
+"${CXX:-g++}" -std=c++17 -Wall -Wextra -Werror -pthread -I"$lua_dir" -o "$out/lua_guard_test" "$root/Tests/mcp/lua_guard_test.cpp" "$out/lua55lib.o" -ldl
+"$out/lua_guard_test"
 # P9 output ceiling: once more at the Release flags (-O3 -DNDEBUG), so the non-finite check is proven optimised too.
 "${CXX:-g++}" -std=c++17 -Wall -Wextra -Werror -pthread -O3 -DNDEBUG -o "$out/output_ceiling_test_release" "$root/Tests/mcp/output_ceiling_test.cpp"
 "$out/output_ceiling_test_release"

@@ -4377,6 +4377,103 @@ void runLuaSetArgsDirtyCases(PluginProcessor& processor)
     CHECK(waitMainIs(host, mainRoot));
 }
 
+// G1 (roadmap 2026-12-03, pd-lua patch 0004, Source/Pd/PdLuaGuard.h): a runaway pd-lua method must not freeze Pd. The REAL pdlua
+// loads a class whose first inlet runs `while true do end`; the call must come back (about 0.3 to 0.6 s), the console must name
+// the runaway, the object must stay and answer its other inlets, an ordinary busy method (1e6 loop turns) must NOT be stopped,
+// and a second runaway must be stopped too (the hook survives its own error).
+void runLuaRunawayCases(PluginProcessor& processor)
+{
+    std::printf("pd-lua runaway guard: a runaway method is stopped, normal methods go on (G1)\n");
+    auto* host = processor.getMcp();
+    t_canvas* const mainRoot = mainRootNow(host);
+    CHECK(mainRoot != nullptr);
+    auto base = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("mcp_g1_runaway");
+    base.deleteRecursively();
+    base.createDirectory();
+    base.getChildFile("rawguard.pd_lua").replaceWithText(
+        "local g = pd.Class:new():register(\"rawguard\")\n"
+        "function g:initialize(sel, atoms) self.inlets = 4; return true end\n"
+        "function g:in_1_float(f) while true do end end\n" // the runaway
+        "function g:in_2_float(f) local s = 0 for i = 1, 1000000 do s = s + i % 7 end self:set_args({\"busy\", s % 1000}) end\n" // heavy, fine (the sum is 2999998: Pd prints floats with 6 digits, so the box shows s % 1000)
+        "function g:in_3_float(f) self:set_args({\"ok\", f}) end\n" // normal
+        "function g:in_4_float(f) repeat until false end\n"); // a second runaway, on another line: the console shows a repeated line only once
+    auto host_pd = base.getChildFile("g1host.pd");
+    host_pd.replaceWithText("#N canvas 0 50 450 300 12;\n#X obj 10 10 rawguard;\n#X obj 10 60 r rgrun;\n#X obj 10 90 r rgbusy;\n#X obj 10 120 r rgok;\n#X obj 10 150 r rgrun2;\n"
+                            "#X connect 1 0 0 0;\n#X connect 2 0 0 1;\n#X connect 3 0 0 2;\n#X connect 4 0 0 3;\n");
+    CHECK(openRootAndWait(host, host_pd) != nullptr);
+    t_canvas* c = nullptr;
+    bool isLua = false;
+    host->pdWait([&] {
+        c = host->getCanvasBySymbol(host_pd.getFullPathName());
+        isLua = c && c->gl_list && pd_class(&c->gl_list->g_pd) != text_class; // created, not a broken box
+    }, 3000);
+    CHECK(c != nullptr);
+    CHECK(isLua);
+    uint64_t const consoleAtStart = host->consoleSeqNow();
+    if (c && isLua) {
+        // sends a float to a receiver and returns {did the call come back, ms it took, the box text afterwards}
+        auto send = [&](char const* receiver, double v) {
+            struct Result { bool back = false; long ms = -1; std::string box; } r;
+            auto const t0 = std::chrono::steady_clock::now();
+            r.back = host->pdWait([&] {
+                if (auto* go = gensym(receiver); go->s_thing) pd_float(go->s_thing, static_cast<t_float>(v));
+                char* buf = nullptr; int len = 0;
+                binbuf_gettext(reinterpret_cast<t_text*>(c->gl_list)->te_binbuf, &buf, &len);
+                r.box.assign(buf ? buf : "", static_cast<size_t>(len));
+                if (buf) freebytes(buf, len);
+            }, 20000);
+            r.ms = static_cast<long>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
+            std::printf("  g1: %s <- %g: back %d in %ld ms, box '%s'\n", receiver, v, r.back ? 1 : 0, r.ms, r.box.c_str());
+            return r;
+        };
+        auto runawayLines = [&] {
+            int n = 0;
+            for (auto const& hit : host->consoleSince(consoleAtStart))
+                if (hit.text.contains("runaway: stopped after")) ++n;
+            return n;
+        };
+        auto const before = send("rgok", 1);
+        CHECK(before.back);
+        CHECK(before.box == "rawguard ok 1"); // the normal method works
+        CHECK(runawayLines() == 0);
+
+        auto const run1 = send("rgrun", 1); // while true do end
+        CHECK(run1.back);                   // the call came back: Pd was not frozen
+        CHECK(run1.ms < 15000);
+        CHECK(consoleHas(host, consoleAtStart, "runaway: stopped after", 2000));
+        CHECK(consoleHas(host, consoleAtStart, "rawguard:dispatcher float", 2000)); // it names the class and the message
+        CHECK(runawayLines() == 1);
+        CHECK(run1.box == "rawguard ok 1"); // the runaway changed nothing
+
+        auto const after = send("rgok", 2);
+        CHECK(after.back);
+        CHECK(after.box == "rawguard ok 2"); // the object stayed and its other inlet still works
+        CHECK(after.ms < 2000);              // a normal call is fast again
+
+        auto const busy = send("rgbusy", 1); // 1e6 loop turns: heavy but ordinary, must NOT be stopped
+        CHECK(busy.back);
+        CHECK(busy.box == "rawguard busy 998"); // 2999998 % 1000: the loop ran to its end
+        CHECK(runawayLines() == 1); // no new runaway
+
+        auto const run2 = send("rgrun2", 1); // the hook still works after its own error
+        CHECK(run2.back);
+        CHECK(consoleHas(host, consoleAtStart, "runaway: stopped after", 2000));
+        CHECK(runawayLines() == 2);
+        CHECK(send("rgok", 3).box == "rawguard ok 3");
+    }
+    for (auto const& hit : host->consoleSince(consoleAtStart))
+        std::printf("  g1 console: %s\n", hit.text.toRawUTF8());
+    host->pdWait([&] { canvas_dirty(c, 0); }, 3000);
+    host->pdWait([&] {
+        if (!c) return;
+        t_atom force;
+        SETFLOAT(&force, 1);
+        pd_typedmess(&c->gl_pd, gensym("menuclose"), 1, &force);
+    }, 3000);
+    base.deleteRecursively();
+    CHECK(waitMainIs(host, mainRoot));
+}
+
 void runPathCanvasCases(PluginProcessor& processor)
 {
     std::printf("canvas by full file path (P11.6 M1)\n");
@@ -9576,6 +9673,7 @@ int main()
             runSelectionGetCases(harness);
             runFlowProvenanceCases(harness, processor);
             runLuaSetArgsDirtyCases(processor); // opens and closes its own tab: after the cases that need "main" settled
+            runLuaRunawayCases(processor); // G1: the same, a real pd-lua class with a runaway method
             runCloneSendCases(harness, processor);
             runFlowModeCases(harness, processor, [&] {
                 bridge->setReplySinkForTests([&replies](juce::OSCMessage const& msg) { replies.push(msg); });
