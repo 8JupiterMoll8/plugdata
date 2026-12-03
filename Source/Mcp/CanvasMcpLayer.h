@@ -29,6 +29,7 @@
 #include "Mcp/McpPillMotion.h"     // when the pill animator repaints, and the last repaint of its room
 #include "Mcp/McpWidgetFocus.h"    // the widget chip -> selection pill shortcut, and what Enter means on it
 #include "Mcp/McpTalkLine.h"       // fork night A: the talk line, the after-answer view, the engine marks
+#include "Mcp/McpAnswerSubject.h" // night 2026-12-03: the canvas robot stays quiet while a widget speaks
 #include "Mcp/McpPillDock.h"       // fork night A: the pill docked over a widget's talk line
 #include "Mcp/McpTagBook.h"        // fork night B: tags merge, grey with age, calm
 struct NVGcontext;
@@ -346,6 +347,11 @@ public:
         };
         std::vector<Line> lines;            // the rows as drawn (wrapped once, not per frame)
         bool keys = true;                   // the keep / no / another / words tab: not for a pure explanation (mcp::answerKeysShown)
+        // Night 2026-12-03 (McpAnswerSubject.h): the canvas robot stays quiet while a widget speaks. What was true when the prompt was sent
+        // (the answer widget's own word is read at paint: it may come after the line); `quiet` = as last drawn: no bubble, no keys, the head only.
+        mcp::AnswerSubjectFacts subjectFacts;
+        bool quiet = false;
+        bool placedQuiet = false;           // the place was found for the quiet (head-only) view
         float bubbleW = 0.0f;
         juce::Rectangle<int> placedFor;     // the subject the view's place was found for
         std::uint64_t placedSig = 0;        // ... and the scene (her boxes, the AI's tags, regions and ghosts): the place is found again only when one changed
@@ -367,6 +373,7 @@ public:
     bool handleAfterAnswerClick(juce::Point<int> canvasPt);
     bool isPointOverAfterAnswer(juce::Point<int> canvasPt) const;
     bool afterAnswerLive() const;
+    mcp::AnswerSubject afterAnswerSubject() const; // the subject of this turn (McpAnswerSubject.h): plain boxes, a widget's talk line, an ai.answer
     Object* liveObjectOf(void const* box) const;
     juce::String mcpTalkFitSrc, mcpTalkFitOut; // his sentence fitted to the line's room, cached (paint never searches)
     float mcpTalkFitRoom = -1.0f;

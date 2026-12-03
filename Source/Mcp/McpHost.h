@@ -20,7 +20,9 @@
 #include "Mcp/McpCeilingConsole.h"
 #include "Mcp/McpTabTokens.h"
 #include "Mcp/McpTalkLine.h" // fork night A: what the engine did for the AI (the after-answer marks)
+#include "Mcp/McpAnswerSubject.h" // night 2026-12-03: the canvas robot stays quiet while a widget speaks
 #include "Mcp/McpSymbolBudget.h" // fork night B: the console lines interned as Pd symbols are bounded
+#include <atomic>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -314,6 +316,9 @@ public:
     // Fork night A (McpTalkLine.h): the boxes the AI's batch created or retyped / relabelled, with the text before and after. Written
     // where the engine makes the change (batch phases, obj_relabel; Pd lock held), read by the canvas after the artist's pill prompt.
     mcp::AnswerMarks answerMarks;
+    // Night 2026-12-03 (McpAnswerSubject.h): when a /pd/widget_call last put an answer on an ai.answer (mcp::answerNowMs, 0 = never). A bridge
+    // worker thread writes it, the canvas reads it: a prompt sent before it was answered by that widget, and the canvas robot stays quiet.
+    std::atomic<std::int64_t> answerWidgetSpokeMs { 0 };
     // Declared before the bridge, so it outlives it.
     std::unique_ptr<McpGuiHost> guiHost;
     // Declared after the session, so it is destroyed first: its threads stop

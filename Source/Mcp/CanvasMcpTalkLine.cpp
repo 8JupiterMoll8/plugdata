@@ -257,6 +257,21 @@ void CanvasMcpLayer::armAfterAnswer(SmallArray<Object*> const& selected)
     }
     for (auto* o : selected)
         if (o) mcpAfter.anchors.emplace_back(o);
+    // Night 2026-12-03: is the subject a widget that speaks on its own? (a talk line she asked in, or an ai.answer she selected)
+    mcpAfter.subjectFacts.selectionIsAskableWidget = selectedWidgetTarget(selected).valid();
+    mcpAfter.subjectFacts.pillDockedInWidget = mcpPillDocked && mcpWidgetFocus.active && mcpWidgetFocus.target.dock.docked;
+    mcpAfter.subjectFacts.selectionIsAnswerWidget = selected.size() == 1 && selected[0] && mcp::isAnswerWidgetName(selected[0]->getType(false).toStdString());
+}
+
+mcp::AnswerSubject CanvasMcpLayer::afterAnswerSubject() const
+{
+    auto facts = mcpAfter.subjectFacts;
+    if (canvas.pd) {
+        // an answer put on an ai.answer since the prompt went out: that widget is the answer, whichever box she asked about
+        auto const spoke = canvas.pd->getMcp()->answerWidgetSpokeMs.load(std::memory_order_relaxed);
+        facts.answerWidgetSpoke = spoke != 0 && spoke >= mcpAfter.sentMs;
+    }
+    return mcp::answerSubjectOf(facts);
 }
 
 void CanvasMcpLayer::closeAfterAnswer()
@@ -443,7 +458,7 @@ bool CanvasMcpLayer::isPointOverAfterAnswer(juce::Point<int> canvasPt) const
     if (!afterAnswerLive() || (mcpSelectionPill && mcpSelectionPill->isVisible()))
         return false;
     auto const p = canvasPt.toFloat();
-    return mcpAfter.geo.tab.contains(p.x, p.y) || mcpAfter.geo.head.contains(p.x, p.y) || mcpAfter.geo.bubble.contains(p.x, p.y);
+    return (!mcpAfter.quiet && mcpAfter.geo.tab.contains(p.x, p.y)) || mcpAfter.geo.head.contains(p.x, p.y) || (!mcpAfter.quiet && mcpAfter.geo.bubble.contains(p.x, p.y)); // a quiet view is the head only
 }
 
 bool CanvasMcpLayer::handleAfterAnswerClick(juce::Point<int> canvasPt)
@@ -453,7 +468,7 @@ bool CanvasMcpLayer::handleAfterAnswerClick(juce::Point<int> canvasPt)
     auto const p = canvasPt.toFloat();
     auto const key = mcp::answerKeyAt(mcpAfter.geo.tab, p.x, p.y);
     if (key == mcp::AnswerKey::None) {
-        if (!mcpAfter.keys) closeAfterAnswer(); // a pure explanation has no keys: a click on his head or bubble is how it goes away
+        if (!mcpAfter.keys || mcpAfter.quiet) closeAfterAnswer(); // a pure explanation (or a quiet view beside a widget) has no keys: a click on his head or bubble is how it goes away
         return true; // the head and the bubble swallow the click (no box under them)
     }
 
@@ -779,43 +794,50 @@ void CanvasMcpLayer::paintAfterAnswer(NVGcontext* nvg)
     // mcp::placeAfterAnswer). The place is found again only when the subject or the scene changed (the boxes are not scanned per frame).
     auto const reach = drawn.isEmpty() ? anchor : anchor.getUnion(drawn.withY(anchor.getY()).withHeight(anchor.getHeight()));
     auto const sig = answerSceneSignature();
-    if (reach != mcpAfter.placedFor || sig != mcpAfter.placedSig) {
+    // Night 2026-12-03: a widget that speaks on its own (talk line, ai.answer) is the subject: no bubble, no keys, the head only, looking at it
+    auto const parts = mcp::afterAnswerParts(afterAnswerSubject(), mcpAfter.keys);
+    bool const quiet = !parts.bubble;
+    mcpAfter.quiet = quiet;
+    if (reach != mcpAfter.placedFor || sig != mcpAfter.placedSig || quiet != mcpAfter.placedQuiet) {
         if (!mcpAfter.drawn.isEmpty() && !mcpAfter.placedFor.isEmpty()) // the old place is left: the area it drew is painted again once this render is over
             repaintAfterRender(mcpAfter.drawn.expanded(8));
         mcpAfter.placedFor = reach;
         mcpAfter.placedSig = sig;
+        mcpAfter.placedQuiet = quiet;
         std::vector<mcp::TalkRect> overlays, boxes;
         collectAnswerScene(overlays, boxes);
         mcpAfter.placed = mcp::placeAfterAnswer({ static_cast<float>(reach.getX()), static_cast<float>(reach.getY()), static_cast<float>(reach.getWidth()),
                                                     static_cast<float>(reach.getHeight()) },
-            overlays, boxes, mcpAfter.bubbleW, lines.size(), mcpAfter.keys);
+            overlays, boxes, quiet ? mcp::kHeadW : mcpAfter.bubbleW, quiet ? 1 : lines.size(), parts.keys);
     }
     auto const geo = mcpAfter.placed;
     mcpAfter.geo = geo;
 
-    // bubble: BLUE, r10, the tail pointing down at his antenna
+    // bubble: BLUE, r10, the tail pointing down at his antenna (not while a widget speaks: the head only)
     auto const& bb = geo.bubble;
-    roundRect(nvg, bb.x, bb.y, bb.w, bb.h, 10.0f, mcp::aiBlue, mcp::aiBlue, 0.0f);
-    float const tailX = geo.head.x + geo.head.w * 0.5f;
-    nanovg::nvgBeginPath(nvg);
-    nanovg::nvgMoveTo(nvg, tailX - 6.0f, bb.y + bb.h - 0.5f);
-    nanovg::nvgLineTo(nvg, tailX + 6.0f, bb.y + bb.h - 0.5f);
-    nanovg::nvgLineTo(nvg, tailX, bb.y + bb.h + mcp::kBubbleTail);
-    nanovg::nvgClosePath(nvg);
-    nanovg::nvgFillColor(nvg, mcpai::colour(mcp::aiBlue));
-    nanovg::nvgFill(nvg);
-    for (std::size_t i = 0; i < lines.size(); ++i) {
-        float const ry = bb.y + mcp::kBubblePadY + (static_cast<float>(i) + 0.5f) * mcp::kBubbleRowH;
-        text(nvg, kBold, mcp::kBubbleTextPx, bb.x + mcp::kBubblePadX, ry + 0.5f, lines[i].text, mcpai::colour(kField));
-        if (lines[i].tick)
-            drawTick(nvg, bb.x + bb.w - 16.0f, ry);
+    if (parts.bubble) {
+        roundRect(nvg, bb.x, bb.y, bb.w, bb.h, 10.0f, mcp::aiBlue, mcp::aiBlue, 0.0f);
+        float const tailX = geo.head.x + geo.head.w * 0.5f;
+        nanovg::nvgBeginPath(nvg);
+        nanovg::nvgMoveTo(nvg, tailX - 6.0f, bb.y + bb.h - 0.5f);
+        nanovg::nvgLineTo(nvg, tailX + 6.0f, bb.y + bb.h - 0.5f);
+        nanovg::nvgLineTo(nvg, tailX, bb.y + bb.h + mcp::kBubbleTail);
+        nanovg::nvgClosePath(nvg);
+        nanovg::nvgFillColor(nvg, mcpai::colour(mcp::aiBlue));
+        nanovg::nvgFill(nvg);
+        for (std::size_t i = 0; i < lines.size(); ++i) {
+            float const ry = bb.y + mcp::kBubblePadY + (static_cast<float>(i) + 0.5f) * mcp::kBubbleRowH;
+            text(nvg, kBold, mcp::kBubbleTextPx, bb.x + mcp::kBubblePadX, ry + 0.5f, lines[i].text, mcpai::colour(kField));
+            if (lines[i].tick)
+                drawTick(nvg, bb.x + bb.w - 16.0f, ry);
+        }
     }
 
     drawHead(nvg, geo.head);
 
     // the yellow tab: keep / no / another / words (only where there is something to keep: not after a pure explanation)
     auto const& tb = geo.tab;
-    if (mcpAfter.keys && tb.w > 0.0f) {
+    if (parts.keys && tb.w > 0.0f) {
         roundRect(nvg, tb.x, tb.y, tb.w, tb.h, 3.0f, mcp::aiYellow, mcp::aiInk, 2.0f);
         for (int i = 0; i < mcp::kTabKeys; ++i) {
             auto const kr = mcp::answerKeyRect(tb, i);
@@ -825,8 +847,10 @@ void CanvasMcpLayer::paintAfterAnswer(NVGcontext* nvg)
         }
     }
 
-    drawn = drawn.getUnion(toInt(bb).expanded(2, 12)).getUnion(toInt(geo.head).expanded(4, 16));
-    if (tb.w > 0.0f)
+    drawn = drawn.getUnion(toInt(geo.head).expanded(4, 16));
+    if (parts.bubble)
+        drawn = drawn.getUnion(toInt(bb).expanded(2, 12));
+    if (parts.keys && tb.w > 0.0f)
         drawn = drawn.getUnion(toInt(tb).expanded(4));
     mcpAfter.drawn = drawn;
 }

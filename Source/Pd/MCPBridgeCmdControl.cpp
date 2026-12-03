@@ -576,6 +576,10 @@ void MCPBridge::pdWidgetCall(const juce::String& action, const juce::OSCMessage&
             pd_typedmess(in->s_thing, selector, static_cast<int>(atoms.size()), atoms.data());
         }
         host->noteAiSeqRange(seqBefore, mcp_last_seq()); // what the message made downstream is the AI's, as for send_checked
+        // Night 2026-12-03: an answer put on an ai.answer is the subject of this turn; the canvas robot stays quiet (McpAnswerSubject.h).
+        if (plan.bodyStart >= 0 && static_cast<std::size_t>(plan.bodyStart) < wire.size() && wire[static_cast<std::size_t>(plan.bodyStart)].isSymbol
+            && mcp::answerWidgetSpeaks(widget, wire[static_cast<std::size_t>(plan.bodyStart)].text))
+            host->answerWidgetSpokeMs.store(mcp::answerNowMs(), std::memory_order_relaxed);
     }, 3000);
 
     if (!refusedHere.empty()) return refuse(refusedHere.c_str());
