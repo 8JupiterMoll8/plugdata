@@ -7904,7 +7904,7 @@ void runZeroArgCases(Harness& h)
         auto const* e = f ? f->find("error") : nullptr;
         refused += (f && field(*f, "outcome") == "rejected" && e && field(*e, "code") == "bad_frame") ? 1 : 0;
     }
-    CHECK(guarded == 30 && refused == guarded); // +1 ai.ear /meter/ear (minArgs 1, night item 8); +1 ai_widget phase 3 widget_call (minArgs 4; counts once the v2 schema has its row); +1 truth slice 3 send_checked (minArgs 4); 19 since /pd/midi_devices (minArgs 1); +2 P11 /pd/bound, /pd/selection_get; +2 P12c approval_show/clear (minArgs 2); +3 P12a flow_mode_get/off, ownership (P12a.1: the offer verb is gone); +1 Alphi drop 1 alphi_say (minArgs 1)
+    CHECK(guarded == 31 && refused == guarded); // +1 night 1203 /pd/lua_reload (minArgs 3); +1 ai.ear /meter/ear (minArgs 1, night item 8); +1 ai_widget phase 3 widget_call (minArgs 4; counts once the v2 schema has its row); +1 truth slice 3 send_checked (minArgs 4); 19 since /pd/midi_devices (minArgs 1); +2 P11 /pd/bound, /pd/selection_get; +2 P12c approval_show/clear (minArgs 2); +3 P12a flow_mode_get/off, ownership (P12a.1: the offer verb is gone); +1 Alphi drop 1 alphi_say (minArgs 1)
 }
 
 // Alphi drop 1, step W: /pd/alphi_say <json {text, kind, state, turn, ttlMs}>. No reply on v1 (nothing at all comes
@@ -8674,8 +8674,9 @@ void runTweakTagCases(Harness& h, PluginProcessor& processor)
         auto const look = mcp::tagface::tagLookOf(n.faceFacts(), false, 1.0);
         CHECK(look.card && look.strip && !look.dashed && look.stripText == "MEASURED");
         CHECK(n.faceFacts().glyph == mcp::AiTag::Tweak);
-        CHECK(r2->str(1).contains("\"measured\": true") || r2->str(1).contains("\"measured\":true"));
-        CHECK(r2->str(1).contains("cutoff 900"));
+        juce::String const detailsJson(r2->str(1));
+        CHECK(detailsJson.contains("\"measured\": true") || detailsJson.contains("\"measured\":true"));
+        CHECK(detailsJson.contains("cutoff 900"));
     }
     // 3. A change nothing measured: "changed / not measured", dashed, no strip, whatever the payload leaves out.
     auto r3 = annotate("tt6", R"([{"target":"tt_osc","kind":"changed","key":"k_nm","measured":false}])");

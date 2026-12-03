@@ -103,10 +103,10 @@ inline void drawTagCard(NVGcontext* nvg, TagCard const& c)
     // the glyph, the bold line, the second line
     float const line1Y = f.getY() + kCardPadY + kCardLineH * 0.5f;
     drawGlyph(nvg, c.glyph, f.getX() + kCardBarW + 9.0f, line1Y, 0, look.hollowGlyph);
-    float const textLeft = f.getX() + kCardBarW + aiTagGlyphSlotPx;
+    float const textLeft = f.getX() + kCardBarW + mcp::aiTagGlyphSlotPx;
     {
         NVGScopedState scopedText(nvg);
-        nanovg::nvgScissor(nvg, textLeft - 1.0f, f.getY(), std::max(20.0f, f.getWidth() - kCardBarW - aiTagGlyphSlotPx - c.closeSlot), f.getHeight());
+        nanovg::nvgScissor(nvg, textLeft - 1.0f, f.getY(), std::max(20.0f, f.getWidth() - kCardBarW - mcp::aiTagGlyphSlotPx - c.closeSlot), f.getHeight());
         auto const ink = c.grey ? mcp::aiGrey : mcp::aiInk;
         mcpnvg::nvgFontFace(nvg, "Inter-Bold");
         mcpnvg::nvgFontSize(nvg, 12.5f);

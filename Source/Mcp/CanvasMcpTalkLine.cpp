@@ -260,7 +260,7 @@ void CanvasMcpLayer::armAfterAnswer(SmallArray<Object*> const& selected)
     // Night 2026-12-03: is the subject a widget that speaks on its own? (a talk line she asked in, or an ai.answer she selected)
     mcpAfter.subjectFacts.selectionIsAskableWidget = selectedWidgetTarget(selected).valid();
     mcpAfter.subjectFacts.pillDockedInWidget = mcpPillDocked && mcpWidgetFocus.active && mcpWidgetFocus.target.dock.docked;
-    mcpAfter.subjectFacts.selectionIsAnswerWidget = selected.size() == 1 && selected[0] && mcp::isAnswerWidgetName(selected[0]->getType(false).toStdString());
+    mcpAfter.subjectFacts.selectionIsAnswerWidget = selected.size() == 1 && selected[0] && mcp::isAnswerWidgetName(selected[0]->getType(false).data());
 }
 
 mcp::AnswerSubject CanvasMcpLayer::afterAnswerSubject() const

@@ -260,7 +260,7 @@ bool parseCardFields(juce::DynamicObject const& o, McpSession::McpAnnotation& a)
         if (v.isString()) return v.toString().substring(0, 24).toStdString();
         return isNumber(v) ? formatTweakNumber(static_cast<double>(v)) : std::string();
     };
-    auto title = detail::cutUtf8(word("title", 80), kTitleMaxBytes);
+    auto title = mcp::tagface::detail::cutUtf8(word("title", 80), kTitleMaxBytes);
     if (title.empty()) title = composeTweakTitle(word("param", 24), value("before"), value("after"), word("unit", 8));
     a.title = juce::String::fromUTF8(title.c_str());
     auto const measured = o.getProperty("measured");
@@ -271,10 +271,10 @@ bool parseCardFields(juce::DynamicObject const& o, McpSession::McpAnnotation& a)
         a.mark = "stop";
         auto const to = word("markTo", 128);
         if (mcp::tags::plausibleTempId(to)) a.markTo = juce::String::fromUTF8(to.c_str());
-        auto const label = detail::cutUtf8(word("markLabel", 40), 80);
+        auto const label = mcp::tagface::detail::cutUtf8(word("markLabel", 40), 80);
         a.markLabel = juce::String::fromUTF8(label.empty() ? "silent from here" : label.c_str());
     }
-    bool const tweak = canvasTagOf(a.kind.toStdString()) == AiTag::Tweak;
+    bool const tweak = canvasTagOf(a.kind.toStdString()) == mcp::AiTag::Tweak;
     bool const rich = a.title.isNotEmpty() || a.measured != -1 || a.lifeS > 0.0;
     if (rich && tweak) { // "changed, not measured": the words are never missing, and a change never claims a number
         if (a.title.isEmpty()) a.title = "changed";
@@ -381,7 +381,9 @@ void MCPBridge::pdAiAnnotate(const juce::String& action, const juce::OSCMessage&
                     a.targetId = target;
                     // Night 2026-12-03: the tag watches this box (the canvas takes the text it shows at its first look): if the text is no longer
                     // that and the AI did not change it (AnswerMarks since this moment), she did
-                    if (wantWatch) {
+                    // An atom box (a number box) shows its VALUE as its text: the AI's own set would read as her edit, so it is never watched.
+                    auto* const watched = pd::Interface::checkObject(g);
+                    if (wantWatch && watched && watched->te_type != T_ATOM) {
                         a.watch = true;
                         a.watchMs = mcp::answerNowMs();
                     }

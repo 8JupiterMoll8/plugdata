@@ -34,7 +34,7 @@ unknown or empty kind is a guess (never shown as measured). The Copilot panel an
 
 **Her edit.** A tag with `watch` takes the box's text at its first look (a few hundred ms after it is placed) and looks again twice a second. When
 the text is no longer that and the AI did not change it (the engine's own marks of a retype / relabel since the tag), SHE did: the tag leaves and a red
-note `you turned it to <the new word>` (red frame on the box) stays 6 s. Text only (box text / atom text); a slider's value is not watched.
+note `you turned it to <the new word>` (red frame on the box) stays 6 s. Object and message boxes only (their text); a number box (atom) or a slider is never watched, its value is not its text.
 
 **Reply details** (`/pd/ai_annotate/reply/<corrId> <count> <json>`): each placed tag may now also carry `title`, `measured` (bool), `lifeMs` (int),
 `mark`, `watching` (true). A tag that landed as plain text (an old payload) carries none of them, so the server can tell a card from plain text.
