@@ -4265,8 +4265,11 @@ void MCPBridge::setToyCards(std::string_view json)
         juce::StringArray lines;
         for (auto const& p : parsed.problems)
             lines.add(juce::String::fromUTF8(p.c_str()));
-        auto const text = lines.joinIntoString("\n");
-        postMessage([p = processor, text] { p->logWarning(text); });
+        auto const text = lines.joinIntoString("; ");
+        postMessage([p = processor, text] { // the Pd console, as the drag pump's refusals (the message thread, under the Pd lock)
+            McpHost::PdLockScope const lock(*p);
+            post("%s", text.toRawUTF8());
+        });
     }
 }
 
