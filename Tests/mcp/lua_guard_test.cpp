@@ -13,8 +13,13 @@
 //  - a script that swallows the trip with its own pcall is stopped anyway (a tripped entry stays dead);
 //  - a nested entry (Lua -> Pd -> another object's Lua) trips on the ONE budget of the outermost entry: the inner call is
 //    stopped, and the outer call dies at its next instruction (the budget of the whole entry is spent);
-//  - audio entries (perform) get a much smaller budget than the rest.
+//  - audio entries (perform) get a much smaller budget than the rest;
+//  - (review M1) a destructor runs with its OWN fresh budget even while the outer entry is dead, so the cleanup that frees the
+//    object's clocks and receives is never skipped; the dead state of the outer entry is restored afterwards;
+//  - (review M2) a runaway that hides in coroutines is stopped as fast as a plain loop (the trip also reaches the main thread);
+//  - (review LOW) debug.sethook cannot switch the guard off (pdlua_guard_harden).
 // Build + run: scripts/test-bridge-safety.sh (the Lua sources come from the pd-lua checkout or the build clone).
+#include <chrono>
 #include <csignal>
 #include <cstdio>
 #include <cstring>
@@ -43,7 +48,7 @@ namespace {
 // A runaway that is NOT stopped would hang the test for good: the alarm turns that into a plain failure.
 void onAlarm(int)
 {
-    static char const msg[] = "  FAIL lua_guard_test: a runaway loop was not stopped (hung for 40 s)\nlua_guard_test: FAILED\n";
+    static char const msg[] = "  FAIL lua_guard_test: a runaway loop was not stopped (hung (25 s alarm))\nlua_guard_test: FAILED\n";
     if (write(2, msg, sizeof(msg) - 1) < 0) { }
     _exit(1);
 }
@@ -80,10 +85,34 @@ int nestedOk(lua_State* L)
     return 1;
 }
 
+// What Pd does when a message fans out ([t f f]): the right branch runs another object's method that runs away (the entry is
+// dead from then on), the left branch deletes a third object, whose destructor must still run completely. `loopingDestructor`
+// makes that destructor run away itself. Returns the two statuses and whether the cleanup finished.
+int fanOut(lua_State* L, bool loopingDestructor)
+{
+    luaL_loadstring(L, "while true do end");
+    int const runawayStatus = pdlua_guard_pcall(L, 0, 0, 0, "inner", "dispatcher", "float");
+    lua_getglobal(L, loopingDestructor ? "loop_destructor" : "destructor");
+    int const destructorStatus = pdlua_guard_pcall_isolated(L, 0, 0, "victim", "destructor", nullptr);
+    lua_pop(L, 0);
+    lua_pushinteger(L, runawayStatus);
+    lua_pushinteger(L, destructorStatus);
+    lua_getglobal(L, "cleaned");
+    return 3;
+}
+int fanOutCleanDestructor(lua_State* L) { return fanOut(L, false); }
+int fanOutLoopingDestructor(lua_State* L) { return fanOut(L, true); }
+
 lua_State* newState()
 {
     lua_State* L = luaL_newstate();
     luaL_openlibs(L);
+    pdlua_guard_harden(L); // as pdlua.c does right after luaL_openlibs
+    lua_register(L, "fan_out", fanOutCleanDestructor);
+    lua_register(L, "fan_out_looping", fanOutLoopingDestructor);
+    luaL_dostring(L, "cleaned = false\n"
+                     "function destructor() local t = {} for i = 1, 1000 do t[i] = i end cleaned = true end\n" // clocks, receives, destroy
+                     "function loop_destructor() cleaned = 'partly' while true do end end\n");
     lua_register(L, "nested_runaway", nestedRunaway);
     lua_register(L, "nested_ok", nestedOk);
     return L;
@@ -219,6 +248,87 @@ void audioEntriesGetASmallBudget()
     lua_close(L);
 }
 
+void destructorKeepsItsOwnBudget()
+{
+    std::printf("a destructor in a dead entry still runs to its end (M1)\n");
+    lua_State* L = newState();
+    std::string msg;
+    // the outer entry is a message handler that fans out: B runs away, then C is deleted. C's destructor must finish.
+    CHECK(callGuarded(L, "local a, b, c = fan_out() return a .. ' ' .. b .. ' ' .. tostring(c)", msg) != 0); // the outer entry is dead: it ends in the runaway error
+    CHECK(msg.find("runaway: stopped after ") != std::string::npos);
+    lua_getglobal(L, "cleaned");
+    CHECK(lua_toboolean(L, -1) == 1); // the destructor ran to its end although the entry was dead
+    lua_pop(L, 1);
+    // the same, reading the statuses from C: the runaway is stopped (2), the destructor succeeds (0)
+    luaL_dostring(L, "cleaned = false");
+    int const top = lua_gettop(L);
+    lua_pushcfunction(L, fanOutCleanDestructor);
+    int const status = pdlua_guard_pcall(L, 0, 3, 0, "outer", "dispatcher", "float");
+    CHECK(status == 0);
+    CHECK(lua_tointeger(L, top + 1) == LUA_ERRRUN); // the runaway
+    CHECK(lua_tointeger(L, top + 2) == LUA_OK);     // the destructor
+    lua_settop(L, top);
+    // a destructor that runs away itself is stopped on its own budget, and the outer entry stays dead afterwards
+    std::string msg2;
+    auto const t0 = std::chrono::steady_clock::now();
+    CHECK(callGuarded(L, "local a, b = fan_out_looping() return 'unreachable'", msg2) != 0);
+    long const ms = (long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    CHECK(msg2.find("runaway: stopped after ") != std::string::npos);
+    CHECK(msg2.find("unreachable") == std::string::npos);
+    CHECK(ms < 4000); // two budgets (the runaway and its destructor), not a hang
+    // at depth 0 the isolated call is an ordinary entry
+    luaL_dostring(L, "cleaned = false");
+    lua_getglobal(L, "destructor");
+    CHECK(pdlua_guard_pcall_isolated(L, 0, 0, "victim", "destructor", nullptr) == 0);
+    lua_getglobal(L, "cleaned");
+    CHECK(lua_toboolean(L, -1) == 1);
+    lua_settop(L, top);
+    // and the next ordinary entry has a fresh budget
+    CHECK(callGuarded(L, "local s = 0 for i = 1, 1e6 do s = s + 1 end return s", msg) == 0);
+    lua_close(L);
+}
+
+void coroutinesDoNotSlowTheStop()
+{
+    std::printf("a runaway hiding in coroutines is stopped as fast as a plain loop (M2)\n");
+    lua_State* L = newState();
+    std::string msg;
+    char const* hiding[] = {
+        "while true do coroutine.resume(coroutine.create(function() while true do end end)) end",
+        "while true do local co = coroutine.wrap(function() while true do end end) pcall(co) end",
+        "local co = coroutine.create(function() while true do coroutine.yield() end end) while true do coroutine.resume(co) end",
+    };
+    for (char const* code : hiding) {
+        auto const t0 = std::chrono::steady_clock::now();
+        int const status = callGuarded(L, code, msg);
+        long const ms = (long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        CHECK(status != 0);
+        CHECK(msg.find("runaway: stopped after ") != std::string::npos);
+        CHECK(ms < 3500); // a plain loop is ~300 ms (an ASan build ~2 s); before the fix the first took 6.6 s
+        if (ms >= 3500) std::printf("  slow (%ld ms): %s\n", ms, code);
+    }
+    // a coroutine that works normally is not stopped, in one entry or across entries
+    CHECK(callGuarded(L, "local co = coroutine.wrap(function() local s = 0 for i = 1, 1e6 do s = s + 1 end coroutine.yield(s) return 0 end) return co()", msg) == 0);
+    CHECK(msg == "1000000");
+    lua_close(L);
+}
+
+void debugSethookCannotSwitchTheGuardOff()
+{
+    std::printf("debug.sethook cannot switch the guard off (hardened)\n");
+    lua_State* L = newState();
+    std::string msg;
+    CHECK(callGuarded(L, "debug.sethook() while true do end", msg) != 0);
+    CHECK(msg.find("runaway: stopped after ") != std::string::npos || msg.find("sethook") != std::string::npos);
+    CHECK(callGuarded(L, "local ok = pcall(debug.sethook) debug.sethook = nil while true do end", msg) != 0);
+    CHECK(msg.find("runaway: stopped after ") != std::string::npos);
+    CHECK(callGuarded(L, "return tostring(pcall(debug.sethook, function() end, 'c'))", msg) == 0);
+    CHECK(msg == "false"); // it errors instead of installing a hook
+    CHECK(callGuarded(L, "return tostring(type(debug.gethook))", msg) == 0); // the rest of the debug library stays
+    CHECK(msg == "function");
+    lua_close(L);
+}
+
 void budgetsAreGenerousAndBounded()
 {
     std::printf("the normal budget is generous (>= 20 M) and still bounded (<= 150 M instructions)\n");
@@ -231,8 +341,9 @@ void budgetsAreGenerousAndBounded()
 
 int main()
 {
+    std::setvbuf(stdout, nullptr, _IOLBF, 0); // a hang still shows which case it was
     std::signal(SIGALRM, onAlarm);
-    alarm(40);
+    alarm(25);
     runawayLoopsAreStopped();
     errorNamesTheSpot();
     normalCodeWorksAfterARunaway();
@@ -240,6 +351,9 @@ int main()
     budgetIsPerEntry();
     nestedEntryShareTheOneBudget();
     audioEntriesGetASmallBudget();
+    destructorKeepsItsOwnBudget();
+    coroutinesDoNotSlowTheStop();
+    debugSethookCannotSwitchTheGuardOff();
     budgetsAreGenerousAndBounded();
     if (failures != 0) {
         std::printf("lua_guard_test: %d FAILED\n", failures);

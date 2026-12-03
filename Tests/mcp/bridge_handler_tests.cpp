@@ -4474,6 +4474,89 @@ void runLuaRunawayCases(PluginProcessor& processor)
     CHECK(waitMainIs(host, mainRoot));
 }
 
+// Review M1 of G1 (2026-12-03): a destructor that runs while the entry is dead must still run to its end. [t f f] fans one message
+// out: the right branch runs a pd-lua method that runs away (the entry is dead from then on), the left branch deletes a subpatch
+// that holds a third pd-lua object with a clock and a receive. Without the fix that object's destructor was stopped at its first
+// instruction: its clock and its receive stayed alive on a freed object. Here the receive must be gone and nothing may crash.
+void runLuaRunawayDeleteCases(PluginProcessor& processor)
+{
+    std::printf("pd-lua runaway guard: deleting a pd-lua object while the entry is dead frees its clock and receive (M1)\n");
+    auto* host = processor.getMcp();
+    t_canvas* const mainRoot = mainRootNow(host);
+    CHECK(mainRoot != nullptr);
+    auto base = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("mcp_g1_delete");
+    base.deleteRecursively();
+    base.createDirectory();
+    base.getChildFile("rawrun.pd_lua").replaceWithText(
+        "local g = pd.Class:new():register(\"rawrun\")\n"
+        "function g:initialize(sel, atoms) self.inlets = 1; return true end\n"
+        "function g:in_1_float(f) while true do end end\n");
+    base.getChildFile("rawchain.pd_lua").replaceWithText(
+        "local g = pd.Class:new():register(\"rawchain\")\n"
+        "function g:initialize(sel, atoms) self.inlets = 1; self.outlets = 1; return true end\n"
+        "function g:in_1_float(f) self:outlet(1, \"float\", {f}) end\n"); // the outer entry: its outlet runs the fan-out
+    base.getChildFile("rawclock.pd_lua").replaceWithText(
+        "local c = pd.Class:new():register(\"rawclock\")\n"
+        "function c:initialize(sel, atoms)\n"
+        "  self.inlets = 1\n"
+        "  self.clock = pd.Clock:new():register(self, \"tick\")\n"
+        "  self.recv = pd.Receive:new():register(self, \"g1clockrecv\", \"onrecv\")\n"
+        "  self.clock:delay(50)\n"
+        "  return true\n"
+        "end\n"
+        "function c:tick() self.clock:delay(50) end\n"
+        "function c:onrecv(sel, atoms) end\n");
+    auto host_pd = base.getChildFile("g1delete.pd");
+    host_pd.replaceWithText("#N canvas 0 50 450 300 12;\n"
+                            "#X obj 10 10 rawrun;\n"                                  // 0 the runaway
+                            "#X obj 10 60 r g1chain;\n"                               // 1
+                            "#X obj 10 90 rawchain;\n"                                // 2 the outer Lua entry
+                            "#X obj 10 120 t f f;\n"                                  // 3 right branch first, then left
+                            "#X msg 10 150 \\; pd-g1sub clear;\n"                      // 4 deletes the subpatch's content
+                            "#N canvas 0 0 450 300 g1sub 0;\n"
+                            "#X obj 10 10 rawclock;\n"
+                            "#X restore 200 10 pd g1sub;\n"                           // 5
+                            "#X connect 1 0 2 0;\n#X connect 2 0 3 0;\n#X connect 3 1 0 0;\n#X connect 3 0 4 0;\n");
+    CHECK(openRootAndWait(host, host_pd) != nullptr);
+    t_canvas* c = nullptr;
+    bool bound = false;
+    host->pdWait([&] {
+        c = host->getCanvasBySymbol(host_pd.getFullPathName());
+        if (auto* r = gensym("g1clockrecv"); r->s_thing) bound = true; // the clock object is alive: its receive is bound
+    }, 3000);
+    CHECK(c != nullptr);
+    CHECK(bound);
+    uint64_t const consoleAtStart = host->consoleSeqNow();
+    if (c && bound) {
+        bool back = host->pdWait([&] {
+            if (auto* go = gensym("g1chain"); go->s_thing) pd_float(go->s_thing, 1);
+        }, 20000);
+        CHECK(back);
+        CHECK(consoleHas(host, consoleAtStart, "runaway: stopped after", 2000)); // the right branch ran away
+        // let the clock (50 ms) fire a few times: on a freed object it would crash or corrupt here
+        sleepMs(600);
+        bool stillBound = true;
+        host->pdWait([&] {
+            auto* r = gensym("g1clockrecv");
+            stillBound = r->s_thing != nullptr;
+        }, 3000);
+        std::printf("  g1 delete: the clock object's receive is %s\n", stillBound ? "STILL BOUND" : "gone");
+        CHECK(!stillBound); // its destructor ran to its end although the entry was dead
+        CHECK(host->pdWait([] {}, 3000)); // Pd still answers
+    }
+    for (auto const& hit : host->consoleSince(consoleAtStart))
+        std::printf("  g1 delete console: %s\n", hit.text.toRawUTF8());
+    host->pdWait([&] { canvas_dirty(c, 0); }, 3000);
+    host->pdWait([&] {
+        if (!c) return;
+        t_atom force;
+        SETFLOAT(&force, 1);
+        pd_typedmess(&c->gl_pd, gensym("menuclose"), 1, &force);
+    }, 3000);
+    base.deleteRecursively();
+    CHECK(waitMainIs(host, mainRoot));
+}
+
 void runPathCanvasCases(PluginProcessor& processor)
 {
     std::printf("canvas by full file path (P11.6 M1)\n");
@@ -9674,6 +9757,7 @@ int main()
             runFlowProvenanceCases(harness, processor);
             runLuaSetArgsDirtyCases(processor); // opens and closes its own tab: after the cases that need "main" settled
             runLuaRunawayCases(processor); // G1: the same, a real pd-lua class with a runaway method
+            runLuaRunawayDeleteCases(processor); // G1 review M1: a delete while the entry is dead
             runCloneSendCases(harness, processor);
             runFlowModeCases(harness, processor, [&] {
                 bridge->setReplySinkForTests([&replies](juce::OSCMessage const& msg) { replies.push(msg); });

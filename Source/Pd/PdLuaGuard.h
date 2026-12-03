@@ -10,7 +10,15 @@
 //    file:line)". lua_pcall returns, pd-lua's mylua_error prints it on the console against the object, PlugData goes on and
 //    the object stays (she can fix or delete it);
 //  - a tripped entry stays dead: the hook then fires at EVERY instruction and raises again, so a script that swallows the
-//    error with its own pcall (`while true do pcall(function() while true do end end) end`) is still stopped.
+//    error with its own pcall (`while true do pcall(function() while true do end end) end`) is still stopped. The trip sets
+//    that count on the running thread AND on the thread of the outermost entry (a coroutine has a hook of its own in Lua
+//    5.4/5.5: `while true do coroutine.resume(coroutine.create(function() while true do end end)) end` took 6.6 s, not 0.3 s,
+//    while only the coroutine was at count 1);
+//  - a destructor (pdlua_free) runs through pdlua_guard_pcall_isolated: its OWN fresh budget, even while the outer entry is
+//    dead (Pd deleting an object while another object's method ran away: [t f f] with a runaway on one branch and a delete on
+//    the other). Without it the destructor stopped at its first instruction and its clocks and receives outlived the object;
+//    the outer entry's dead state is restored when it returns;
+//  - pdlua_guard_harden removes debug.sethook (`debug.sethook(); while true do end` switched the guard off).
 // Budgets (VM instructions; Lua 5.5 runs ~80 M/s with the hook on, ~140 M/s without):
 //  - normal entries: 50 M, about 0.4 to 0.6 s. A heavy widget tick is 1 to 20 M (1e6 loop turns = ~7 M), so a normal widget
 //    stays 2.5x to 50x below it;
@@ -44,6 +52,7 @@
 #define PDLUA_GUARD_TLS __thread
 #endif
 
+static PDLUA_GUARD_TLS lua_State* pdlua_guard_main = 0;  /* the state of the outermost entry (a coroutine's hook is its own) */
 static PDLUA_GUARD_TLS int pdlua_guard_depth = 0;        /* nesting of guarded entries on this thread */
 static PDLUA_GUARD_TLS long pdlua_guard_ticks = 0;       /* hook calls of the current outermost entry */
 static PDLUA_GUARD_TLS long pdlua_guard_limit_ticks = 0; /* hook calls allowed for it */
@@ -63,6 +72,17 @@ static long pdlua_guard_budget(int audio)
 static int pdlua_guard_tripped(void)
 {
     return pdlua_guard_trip_flag;
+}
+
+static void pdlua_guard_hook(lua_State* L, lua_Debug* ar);
+static lua_Hook pdlua_guard_hook_fn(void) { return pdlua_guard_hook; }
+
+/* The hook count on the thread that runs (L) and on the thread of the outermost entry: a coroutine has a hook of its own. */
+static void pdlua_guard_set_count(lua_State* L, int count)
+{
+    lua_sethook(L, pdlua_guard_hook_fn(), LUA_MASKCOUNT, count);
+    if (pdlua_guard_main && pdlua_guard_main != L)
+        lua_sethook(pdlua_guard_main, pdlua_guard_hook_fn(), LUA_MASKCOUNT, count);
 }
 
 static void pdlua_guard_raise(lua_State* L, lua_Debug* ar)
@@ -90,7 +110,7 @@ static void pdlua_guard_hook(lua_State* L, lua_Debug* ar)
             return;
         pdlua_guard_dead = 1;
         pdlua_guard_trip_flag = 1;
-        lua_sethook(L, pdlua_guard_hook, LUA_MASKCOUNT, 1); /* from now on the hook fires at every instruction */
+        pdlua_guard_set_count(L, 1); /* from now on the hook fires at every instruction, on every thread of the entry */
     }
     pdlua_guard_raise(L, ar);
 }
@@ -108,23 +128,84 @@ static int pdlua_guard_pcall(lua_State* L, int nargs, int nresults, int audio, c
     pdlua_guard_kind = kind;
     pdlua_guard_sel = sel;
     if (pdlua_guard_depth == 0) {
-        /* outermost entry: a fresh budget; (re)arm the hook so a script that replaced it (debug.sethook) is guarded again,
-           and so coroutines created during this entry inherit it */
+        /* outermost entry: a fresh budget; (re)arm the hook (so coroutines created during this entry inherit it) */
+        pdlua_guard_main = L;
         pdlua_guard_ticks = 0;
         pdlua_guard_dead = 0;
         pdlua_guard_trip_flag = 0;
         pdlua_guard_limit_ticks = (pdlua_guard_budget(audio) + PDLUA_GUARD_STEP - 1) / PDLUA_GUARD_STEP;
-        lua_sethook(L, pdlua_guard_hook, LUA_MASKCOUNT, (int)PDLUA_GUARD_STEP);
+        pdlua_guard_set_count(L, (int)PDLUA_GUARD_STEP);
     } else if (pdlua_guard_dead) {
-        lua_sethook(L, pdlua_guard_hook, LUA_MASKCOUNT, 1); /* a nested entry of a dead one stays at every instruction */
+        pdlua_guard_set_count(L, 1); /* a nested entry of a dead one stays at every instruction */
     }
     ++pdlua_guard_depth;
     status = lua_pcall(L, nargs, nresults, 0);
     --pdlua_guard_depth;
-    if (pdlua_guard_depth == 0 && pdlua_guard_dead)
-        lua_sethook(L, pdlua_guard_hook, LUA_MASKCOUNT, (int)PDLUA_GUARD_STEP); /* between entries the hook is idle again */
+    if (pdlua_guard_depth == 0) {
+        if (pdlua_guard_dead)
+            pdlua_guard_set_count(L, (int)PDLUA_GUARD_STEP); /* between entries the hook is idle again */
+        pdlua_guard_main = 0;
+    }
     pdlua_guard_cls = saveCls;
     pdlua_guard_kind = saveKind;
     pdlua_guard_sel = saveSel;
     return status;
+}
+
+/* pdlua_guard_pcall for a destructor: when it runs INSIDE an entry (Pd deletes an object while some object's method is on the
+   stack) it gets its own fresh budget, even if that entry is dead, and the outer entry's state (budget, dead, trip flag, hook
+   count) is restored when it returns. At depth 0 it is an ordinary entry. */
+static int pdlua_guard_pcall_isolated(lua_State* L, int nargs, int nresults, char const* cls, char const* kind, char const* sel)
+{
+    int status;
+    long saveTicks, saveLimit;
+    int saveDead, saveTrip;
+    char const* saveCls;
+    char const* saveKind;
+    char const* saveSel;
+    if (pdlua_guard_depth == 0)
+        return pdlua_guard_pcall(L, nargs, nresults, 0, cls, kind, sel);
+    saveTicks = pdlua_guard_ticks;
+    saveLimit = pdlua_guard_limit_ticks;
+    saveDead = pdlua_guard_dead;
+    saveTrip = pdlua_guard_trip_flag;
+    saveCls = pdlua_guard_cls;
+    saveKind = pdlua_guard_kind;
+    saveSel = pdlua_guard_sel;
+    pdlua_guard_cls = cls;
+    pdlua_guard_kind = kind;
+    pdlua_guard_sel = sel;
+    pdlua_guard_ticks = 0;
+    pdlua_guard_dead = 0;
+    pdlua_guard_limit_ticks = (pdlua_guard_budget(0) + PDLUA_GUARD_STEP - 1) / PDLUA_GUARD_STEP;
+    pdlua_guard_set_count(L, (int)PDLUA_GUARD_STEP);
+    ++pdlua_guard_depth;
+    status = lua_pcall(L, nargs, nresults, 0);
+    --pdlua_guard_depth;
+    pdlua_guard_ticks = saveTicks;
+    pdlua_guard_limit_ticks = saveLimit;
+    pdlua_guard_dead = saveDead;
+    pdlua_guard_trip_flag = saveTrip; /* a destructor that ran away is not the outer entry's trip (perform must not mute for it) */
+    pdlua_guard_cls = saveCls;
+    pdlua_guard_kind = saveKind;
+    pdlua_guard_sel = saveSel;
+    pdlua_guard_set_count(L, saveDead ? 1 : (int)PDLUA_GUARD_STEP);
+    return status;
+}
+
+/* debug.sethook would switch the guard off (`debug.sethook(); while true do end`): the pd-lua Lua state gets a version that
+   raises. Call it right after the standard libraries are opened. The rest of the debug library stays. */
+static int pdlua_guard_sethook_disabled(lua_State* L)
+{
+    return luaL_error(L, "debug.sethook is disabled in pd-lua (the runaway guard owns the hook)");
+}
+
+static void pdlua_guard_harden(lua_State* L)
+{
+    lua_getglobal(L, "debug");
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, pdlua_guard_sethook_disabled);
+        lua_setfield(L, -2, "sethook");
+    }
+    lua_pop(L, 1);
 }
