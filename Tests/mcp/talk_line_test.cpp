@@ -340,6 +340,11 @@ void wrapWordsKeepsWordsWhole()
     // a word wider than a line is split by code points (and nothing is lost)
     auto big = w(std::string(30, 'y'), 10 * 7.0f, 5);
     CHECK(big.size() == 3 && big[0] == std::string(10, 'y') && big[2] == std::string(10, 'y'));
+    // invalid UTF-8 (only continuation bytes), wider than the room: it ends, nothing loops forever (review 2026-12-03)
+    auto bad = w(std::string(40, '\x80'), 5 * 7.0f, 0);
+    CHECK(!bad.empty() && bad.size() <= 40);
+    auto badCut = w(std::string(40, '\x80') + " " + std::string(40, '\x80'), 5 * 7.0f, 1);
+    CHECK(badCut.size() == 1);
     // too many lines: the last one ends in the ellipsis and still fits
     auto cut = w("aaa bbb ccc ddd eee fff ggg hhh", 8 * 7.0f, 2);
     CHECK(cut.size() == 2);

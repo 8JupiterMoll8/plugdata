@@ -170,7 +170,8 @@ std::vector<std::string> wrapWords(std::string_view text, float maxW, std::size_
             }
             std::size_t n = talkline_detail::codePoints(w); // alone and still too wide: the longest start that fits (at least one code point)
             while (n > 1 && widthOf(w.substr(0, talkline_detail::bytesOfFirst(w, n))) > maxW) --n;
-            auto const take = talkline_detail::bytesOfFirst(w, n);
+            std::size_t take = talkline_detail::bytesOfFirst(w, n);
+            if (take == 0) take = 1; // invalid UTF-8 (no code point counted): still move on, never loop forever
             lines.push_back(w.substr(0, take));
             w.erase(0, take);
         }
@@ -182,7 +183,11 @@ std::vector<std::string> wrapWords(std::string_view text, float maxW, std::size_
         while (!last.empty() && widthOf(last + kEllipsis) > maxW) {
             auto const blank = last.rfind(' ');
             if (blank != std::string::npos && blank > 0) last.resize(blank);
-            else last.resize(talkline_detail::bytesOfFirst(last, talkline_detail::codePoints(last) - 1));
+            else {
+                auto const cps = talkline_detail::codePoints(last);
+                auto const keep = cps > 1 ? talkline_detail::bytesOfFirst(last, cps - 1) : std::size_t { 0 };
+                last.resize(keep < last.size() ? keep : last.size() - 1); // always shorter: never loop forever
+            }
         }
         last += kEllipsis;
     }
