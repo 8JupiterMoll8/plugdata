@@ -247,10 +247,9 @@ void widgetOwnLineIsThePill()
     CHECK(aiWidgetNameOfBoxText("aixyz 1").empty());
 
     // which widgets have their own line: the conversation kit and the talk block carriers; the others keep the pill
-    for (char const* w : { "ai.midi5", "ai.draw", "ai.tap", "ai.knob", "ai.dice", "ai.seq", "ai.grid", "ai.paint", "ai.sketch", "ai.strip", "ai.listen",
-             "ai.jobs", "ai.sense8", "ai.ear" })
+    for (char const* w : { "ai.midi5", "ai.draw", "ai.tap", "ai.knob", "ai.dice", "ai.seq", "ai.grid", "ai.paint", "ai.sketch", "ai.strip", "ai.listen" })
         CHECK(widgetHasOwnTalkLine(w));
-    for (char const* w : { "ai.midi", "ai.kitchen", "ai.loop_0", "ai.loop", "ai.cam", "ai.image", "ai.nothing", "", "lop~" })
+    for (char const* w : { "ai.jobs", "ai.sense8", "ai.ear", "ai.midi", "ai.kitchen", "ai.loop_0", "ai.loop", "ai.cam", "ai.image", "ai.nothing", "", "lop~" })
         CHECK(!widgetHasOwnTalkLine(w));
     CHECK(boxHasOwnTalkLine("ai.midi5 m5 12 110 0"));
     CHECK(boxHasOwnTalkLine("ai-dice"));

@@ -336,12 +336,13 @@ inline std::string aiWidgetNameOfBoxText(std::string_view text)
     return word;
 }
 
-// The widgets that carry their own talk line (the sources: block ai-kit, block ai-talk, ai.midi5's v61 strip, ai.draw's kit, ai.ear's line).
-// The rest (the looper, the kitchen's pot, the classic ai.midi, the camera and the image) have none: they keep the selection pill.
+// The widgets that carry their own talk line she can TYPE into (they ask for focus: block ai-kit, ai.midi5's v61 strip, ai.draw's kit).
+// The rest keep the selection pill: the looper, the kitchen's pot, the classic ai.midi, the camera, the image, and the widgets whose line only
+// shows Alphi's sentence and cannot ask (ai.ear, ai.jobs, ai.sense8; review 2026-12-03: hiding the pill there left her no way to ask).
 inline bool widgetHasOwnTalkLine(std::string_view widget)
 {
     for (std::string_view const w : { "ai.midi5", "ai.draw", "ai.tap", "ai.knob", "ai.dice", "ai.seq", "ai.grid", "ai.paint", "ai.sketch", "ai.strip",
-             "ai.listen", "ai.jobs", "ai.sense8", "ai.ear" })
+             "ai.listen" })
         if (widget == w) return true;
     return false;
 }
