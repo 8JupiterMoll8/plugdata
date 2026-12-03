@@ -165,6 +165,9 @@ public:
     // by objects (so notes overlaying objects stay clickable).
     bool handleNoteClick(Point<int> canvasPt);
     bool isPointOverNote(Point<int> canvasPt) const;
+    // Zoom to fit (Canvas::zoomToFitAll, tag zoomFit): the region to frame, before the margin: the boxes of the real Pd
+    // objects only, never the origin marker or one of this layer's overlays (Source/Mcp/McpZoomFit.h).
+    Rectangle<float> zoomFitRegion(bool presentation) const;
     Object* findObjectByStableId(juce::String const& targetId) const;
     // The stable id of an object of this canvas ("" when none). Both read one cache (refreshStableIdCache): the
     // overlay paint looks ids up per annotation / region / chip target every frame, and each getStableId took the

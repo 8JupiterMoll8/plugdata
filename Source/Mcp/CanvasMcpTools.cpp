@@ -23,6 +23,7 @@
 #include "Pd/MCPBridge.h"
 #include "Mcp/McpHost.h"
 #include "Mcp/McpPicturePaste.h"
+#include "Mcp/McpZoomFit.h"
 
 void CanvasMcpLayer::setSketchToolActive(bool active)
 {
@@ -592,3 +593,19 @@ bool CanvasMcpLayer::handleReferenceImageClick(MouseEvent const& e, Point<int> m
 }
 
 // P12c: chips come from the bridge's own approval state (CanvasMcpApproval.cpp), never from HUD text (H5).
+
+Rectangle<float> CanvasMcpLayer::zoomFitRegion(bool const presentation) const
+{
+    // Only Canvas::objects are handed in: the Play badge, Alphi, the pill, the talk line, ghosts, annotations, regions and
+    // the toy-box ghost are painted by this layer or are components beside the objects, never entries of that list.
+    std::vector<mcp::zoomfit::Box> boxes;
+    boxes.reserve(static_cast<std::size_t>(canvas.objects.size()));
+    for (auto const* o : canvas.objects) {
+        if (!o)
+            continue;
+        auto const b = o->getBounds().toFloat();
+        boxes.push_back({ { b.getX(), b.getY(), b.getWidth(), b.getHeight() }, o->isVisible() });
+    }
+    auto const r = mcp::zoomfit::region(boxes, static_cast<float>(canvas.canvasOrigin.x), static_cast<float>(canvas.canvasOrigin.y), presentation);
+    return { r.x, r.y, r.w, r.h };
+}

@@ -943,12 +943,7 @@ void Canvas::zoomToFitAll()
     if (objects.empty() || !viewport)
         return;
 
-    auto regionOfInterest = Rectangle<float>(canvasOrigin.x, canvasOrigin.y, 20, 20);
-    if (!presentationMode.getValue()) {
-        for (auto const* object : objects) {
-            regionOfInterest = regionOfInterest.getUnion(object->getBounds().toFloat());
-        }
-    }
+    auto regionOfInterest = mcpLayer->zoomFitRegion(presentationMode.getValue()); // MCP-HOOK(zoomFit): Pd objects only, never the origin marker
     regionOfInterest = regionOfInterest.expanded(24); // Nice margin
 
     auto const viewportW = static_cast<float>(viewport->getWidth());
