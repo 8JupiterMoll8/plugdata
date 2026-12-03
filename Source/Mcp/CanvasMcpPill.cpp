@@ -655,25 +655,25 @@ void CanvasMcpLayer::initPaletteItems()
     if (!mcpPaletteItems.empty()) return;
 
     // ⚡ Actions (FastPath - 0 Tokens, 5 ms)
-    mcpPaletteItems.push_back({ "tidy", "Tidy Layout", "Action", "Begradigt Kabel & Spalten (0 Tokens)", "⚡", "[@action:tidy]" });
-    mcpPaletteItems.push_back({ "pack-gop", "Pack into GOP", "Action", "Erstellt Eurorack-Modul mit Faceplate", "📦", "[@action:pack-gop]" });
-    mcpPaletteItems.push_back({ "array10", "10x Osc Array", "Action", "Boilerplate-Bank mit Gain-Schutz", "🔢", "[@action:array10]" });
-    mcpPaletteItems.push_back({ "add-knobs", "Add Controls", "Action", "Regler fuer Signal-Inlets erzeugen", "🎛️", "[@action:add-knobs]" });
-    mcpPaletteItems.push_back({ "undo", "Undo Step", "Action", "Letzte Aenderung sofort rueckgaengig", "↩️", "[@action:undo]" });
+    mcpPaletteItems.push_back({ "tidy", "Tidy Layout", "Action", "Straightens cords and columns (0 tokens)", "⚡", "[@action:tidy]" });
+    mcpPaletteItems.push_back({ "pack-gop", "Pack into GOP", "Action", "Makes a Eurorack module with a faceplate", "📦", "[@action:pack-gop]" });
+    mcpPaletteItems.push_back({ "array10", "10x Osc Array", "Action", "Ready-made bank with gain protection", "🔢", "[@action:array10]" });
+    mcpPaletteItems.push_back({ "add-knobs", "Add Controls", "Action", "Adds a knob to each signal inlet", "🎛️", "[@action:add-knobs]" });
+    mcpPaletteItems.push_back({ "undo", "Undo Step", "Action", "Undoes the last change at once", "↩️", "[@action:undo]" });
     // P6.2 U6: the AI's whole last pill turn (the server refuses when anything else changed the canvas since).
-    mcpPaletteItems.push_back({ "undo-turn", "Undo AI Turn", "Action", "Alles vom letzten KI-Zug zurueck", "⏪", "[@action:undo-turn]" });
+    mcpPaletteItems.push_back({ "undo-turn", "Undo AI Turn", "Action", "Undoes everything from the last AI turn", "⏪", "[@action:undo-turn]" });
     // P12a.1: no "Flow Mode" item: flow mode is the click on Alphi (the robot face in a corner of the canvas), nothing else.
 
     // 🧬 Skills (AI Sounddesign)
-    mcpPaletteItems.push_back({ "kick-drum", "Punchy 909 Kick", "Skill", "Pitch-Sweep & [tanh~] Saettigung", "🥁", "[@skill:kick-drum]" });
-    mcpPaletteItems.push_back({ "acid-bass", "Acid 303 Bass", "Skill", "Resonanz-Filter mit Slide & Envelope", "🎛️", "[@skill:acid-bass]" });
-    mcpPaletteItems.push_back({ "ambient-verb", "Ambient Space Verb", "Skill", "Schwebende Hallfahne mit Resonator", "🌌", "[@skill:ambient-verb]" });
-    mcpPaletteItems.push_back({ "tape-drive", "Lo-Fi Tape Saturator", "Skill", "Analoger Bandschmutz mit Wow/Flutter", "📻", "[@skill:tape-drive]" });
-    mcpPaletteItems.push_back({ "genesis", "Chaos Genesis", "Skill", "Experimentelle ELSE-Kreuzmodulation", "🧬", "[@skill:genesis]" });
+    mcpPaletteItems.push_back({ "kick-drum", "Punchy 909 Kick", "Skill", "Pitch sweep and [tanh~] saturation", "🥁", "[@skill:kick-drum]" });
+    mcpPaletteItems.push_back({ "acid-bass", "Acid 303 Bass", "Skill", "Resonant filter with slide and envelope", "🎛️", "[@skill:acid-bass]" });
+    mcpPaletteItems.push_back({ "ambient-verb", "Ambient Space Verb", "Skill", "Floating reverb tail with a resonator", "🌌", "[@skill:ambient-verb]" });
+    mcpPaletteItems.push_back({ "tape-drive", "Lo-Fi Tape Saturator", "Skill", "Analog tape grit with wow and flutter", "📻", "[@skill:tape-drive]" });
+    mcpPaletteItems.push_back({ "genesis", "Chaos Genesis", "Skill", "Experimental ELSE cross-modulation", "🧬", "[@skill:genesis]" });
 
     // ✦ Lenses (Personas)
-    mcpPaletteItems.push_back({ "doctor", "Doctor Lens", "Lens", "Röntgenblick auf Stille, Fehler & Klicks", "🩺", "[@lens:doctor]" });
-    mcpPaletteItems.push_back({ "jam", "Jam Lens", "Lens", "Schneller, kreativer Co-Produzent", "⚡", "[@lens:jam]" });
+    mcpPaletteItems.push_back({ "doctor", "Doctor Lens", "Lens", "X-ray for silence, errors and clicks", "🩺", "[@lens:doctor]" });
+    mcpPaletteItems.push_back({ "jam", "Jam Lens", "Lens", "Fast, creative co-producer", "⚡", "[@lens:jam]" });
     mcpPaletteItems.push_back({ "modular", "Modular Lens", "Lens", "Eurorack CV & Voltage Routing", "🔌", "[@lens:modular]" });
 
     filterPaletteItems({});

@@ -340,4 +340,12 @@ if [ -n "$chipRow" ]; then
   echo "test-bridge-safety: the annotation tag has a pivot chip row again (a tag shows only its text and the cross)" >&2
   exit 1
 fi
+# 2026-12-03 (owner): no German in the fork's user-visible strings. Umlauts and the ASCII spellings (ae/oe/ue/ss) of the words the
+# palette once used; the palette descriptions, tags and chips are plain English.
+germanUi="$(grep -rnE "[äöüÄÖÜß]|\"[^\"]*(Begradigt|Erstellt|Regler|Aenderung|rueckgaengig|zurueck|Saettigung|Schwebende|Hallfahne|Analoger|Schneller, kreativer|Roentgen|Röntgen|Resonanz-Filter|Kreuzmodulation|Boilerplate-Bank|Gain-Schutz|Fehler &|auf Stille)[^\"]*\"" "$root"/Source/Mcp "$root"/Source/Pd/MCPBridge* --include=*.cpp --include=*.h --include=*.inc | codeOnly || true)"
+if [ -n "$germanUi" ]; then
+  echo "$germanUi" >&2
+  echo "test-bridge-safety: German text in a fork UI string (the palette, tags and chips are plain English)" >&2
+  exit 1
+fi
 bash "$root/Tests/mcp/check_seam_test.sh"
