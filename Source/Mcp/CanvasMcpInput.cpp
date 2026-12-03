@@ -455,7 +455,7 @@ bool CanvasMcpLayer::keyPressedForCanvas(KeyPress const& key)
             mcpPillDrawerMode = 0;
             mcpPaletteFrame = {};
             updateSelectionPill();
-            if (mcpSelectionPill) {
+            if (mcpSelectionPill && mcpSelectionPill->isVisible()) { // a widget with its own talk line keeps the one line: no pill, no tools menu
                 mcpSelectionPill->setText(juce::String(), false);
                 mcpSelectionPill->grabKeyboardFocus();
                 // If triggered by slash, open the command/skills palette directly

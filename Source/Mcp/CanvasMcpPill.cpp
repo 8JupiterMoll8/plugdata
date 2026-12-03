@@ -78,6 +78,19 @@ void CanvasMcpLayer::updateSelectionPill()
     bool const sketchMode = false;
     mcpPillSketchMode = false;
 
+    // One line (owner 2026-12-03): a widget that draws its OWN talk line is the pill; a second input under it is never opened by a plain
+    // selection (a stale request, Studio mode, ink). Kept: the widget's own request (focus word, docked or not), a toy-box card, Play, and
+    // every other selection (Pd boxes, several objects, a widget plus boxes). McpTalkLine.h decides which widgets have a line.
+    if (selectedObjects.size() == 1 && selectedObjects[0]) {
+        auto* const only = selectedObjects[0];
+        bool const hasOwnLine = only->gui && mcp::boxHasOwnTalkLine(only->gui->getText().toString().toStdString());
+        bool const askedFocus = mcpWidgetFocus.active && mcpWidgetFocus.box == only->getPointer();
+        if (mcp::selectionPillGivesWayToWidgetLine(selectedObjects.size(), hasOwnLine, askedFocus, mcpPillSpell.isNotEmpty(), mcpPlaySelect)) {
+            hideSelectionPill();
+            return;
+        }
+    }
+
     int pillH = 32;
     int pillW = 0;
     int pillX = 0;

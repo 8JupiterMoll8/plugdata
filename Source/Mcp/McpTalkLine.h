@@ -18,6 +18,8 @@
 //    `measured=<dB>` above kAudibleDb ticks "measured: audible", `explained` ticks "explained on the canvas". Without the word the rows
 //    are said plainly, without a tick. A measured silence is said without a tick (a silence is a fact, not a success).
 //  - talkLineLayout / selectionChipLabel: the floating pill drawn as the talk line: + | subject chip | words | quick/deep | Enter.
+//  - boxHasOwnTalkLine / selectionPillGivesWayToWidgetLine: one line, never two: an ai.* widget that draws its own talk line (the widget family's
+//    kit) keeps the floating pill closed on a plain selection; its subject chip, where a pill does show, is the widget's name.
 //  - afterAnswerGeometry / answerKeyAt: where the head, the bubble and the yellow tab (keep / no / another / words) go, and what a
 //    click on the tab is.
 
@@ -309,11 +311,60 @@ inline TalkLineLayout talkLineLayout(float w, float chipTextW, float laneW, floa
     return l;
 }
 
-// The subject chip: one box = its text, cut; more = "n boxes". Ends in ":" like the widget's "9 notes:".
+// One line (2026-12-03, owner: the widget's own talk line IS the pill). An ai.* pd-lua widget that draws its own talk line (the conversation
+// kit and the talk block of the widget family) is the artist's one input: the floating selection pill gives way to it, so two lines are never
+// open on one widget. The fork reads this from the box (its class), no widget has to announce anything.
+//
+// The widget's name from a box's text (its first word): `ai.midi5 m5 12 110 0 ...` -> "ai.midi5"; the legacy `ai-midi5` and the pd-lua shadow
+// class `ai.midi5:gfx` read the same way. "" when the box is not an ai.<word> object.
+inline std::string aiWidgetNameOfBoxText(std::string_view text)
+{
+    std::size_t b = 0;
+    while (b < text.size() && (text[b] == ' ' || text[b] == '\t' || text[b] == '\n' || text[b] == '\r')) ++b;
+    std::size_t e = b;
+    while (e < text.size() && text[e] != ' ' && text[e] != '\t' && text[e] != '\n' && text[e] != '\r') ++e;
+    std::string word(text.substr(b, e - b));
+    constexpr std::string_view gfx = ":gfx";
+    if (word.size() > gfx.size() && word.compare(word.size() - gfx.size(), gfx.size(), gfx) == 0) word.resize(word.size() - gfx.size());
+    if (word.compare(0, 3, "ai-") == 0) word[2] = '.';
+    if (word.size() < 4 || word.size() > 32 || word.compare(0, 3, "ai.") != 0) return {};
+    if (word[3] < 'a' || word[3] > 'z') return {};
+    for (std::size_t i = 4; i < word.size(); ++i) {
+        char const c = word[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) return {};
+    }
+    return word;
+}
+
+// The widgets that carry their own talk line (the sources: block ai-kit, block ai-talk, ai.midi5's v61 strip, ai.draw's kit, ai.ear's line).
+// The rest (the looper, the kitchen's pot, the classic ai.midi, the camera and the image) have none: they keep the selection pill.
+inline bool widgetHasOwnTalkLine(std::string_view widget)
+{
+    for (std::string_view const w : { "ai.midi5", "ai.draw", "ai.tap", "ai.knob", "ai.dice", "ai.seq", "ai.grid", "ai.paint", "ai.sketch", "ai.strip",
+             "ai.listen", "ai.jobs", "ai.sense8", "ai.ear" })
+        if (widget == w) return true;
+    return false;
+}
+
+inline bool boxHasOwnTalkLine(std::string_view boxText)
+{
+    return widgetHasOwnTalkLine(aiWidgetNameOfBoxText(boxText));
+}
+
+// Does the floating selection pill give way to the widget's own line? Yes for exactly ONE selected box that has its own line, unless that
+// widget asked for the pill itself (its pencil / request: the focus word, the docked pill), a toy-box card waits in the pill, or Play is on.
+inline bool selectionPillGivesWayToWidgetLine(std::size_t selectedCount, bool singleBoxHasOwnLine, bool widgetAskedForFocus, bool cardWaiting, bool playSelect)
+{
+    return selectedCount == 1 && singleBoxHasOwnLine && !widgetAskedForFocus && !cardWaiting && !playSelect;
+}
+
+// The subject chip: one box = its text, cut (an ai.* widget: its name, never its creation arguments); more = "n boxes". Ends in ":" like the
+// widget's "9 notes:".
 inline std::string selectionChipLabel(std::size_t count, std::string_view firstText)
 {
     if (count == 0) return {};
     if (count > 1) return std::to_string(count) + " boxes:";
+    if (auto widget = aiWidgetNameOfBoxText(firstText); !widget.empty()) return widget + ":";
     auto t = talkline_detail::oneLine(firstText, kTalkChipChars);
     if (t.empty()) return "this:";
     if (firstText.size() > t.size()) t += "...";

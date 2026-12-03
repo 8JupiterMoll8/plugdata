@@ -231,6 +231,50 @@ void afterAnswerGeometryAndKeys()
     CHECK(answerKeyPrompt(AnswerKey::Keep) == nullptr && answerKeyPrompt(AnswerKey::Words) == nullptr);
 }
 
+// One line (2026-12-03): an ai.* widget that draws its OWN talk line is the pill; the floating selection pill gives way to it on a plain
+// selection, never for a widget's own request, a toy-box card or Play, and every other selection keeps the pill as before.
+void widgetOwnLineIsThePill()
+{
+    // the widget's name, from the box's text (its first word): the legacy and shadow spellings read the same
+    CHECK(aiWidgetNameOfBoxText("ai.midi5 m5 12 110 0 3 4") == "ai.midi5");
+    CHECK(aiWidgetNameOfBoxText("ai-midi5") == "ai.midi5");
+    CHECK(aiWidgetNameOfBoxText("ai.midi5:gfx 1 2") == "ai.midi5");
+    CHECK(aiWidgetNameOfBoxText("  ai.tap") == "ai.tap");
+    CHECK(aiWidgetNameOfBoxText("lop~ 900").empty());
+    CHECK(aiWidgetNameOfBoxText("").empty());
+    CHECK(aiWidgetNameOfBoxText("ai.").empty());
+    CHECK(aiWidgetNameOfBoxText("ai.Bad").empty());
+    CHECK(aiWidgetNameOfBoxText("aixyz 1").empty());
+
+    // which widgets have their own line: the conversation kit and the talk block carriers; the others keep the pill
+    for (char const* w : { "ai.midi5", "ai.draw", "ai.tap", "ai.knob", "ai.dice", "ai.seq", "ai.grid", "ai.paint", "ai.sketch", "ai.strip", "ai.listen",
+             "ai.jobs", "ai.sense8", "ai.ear" })
+        CHECK(widgetHasOwnTalkLine(w));
+    for (char const* w : { "ai.midi", "ai.kitchen", "ai.loop_0", "ai.loop", "ai.cam", "ai.image", "ai.nothing", "", "lop~" })
+        CHECK(!widgetHasOwnTalkLine(w));
+    CHECK(boxHasOwnTalkLine("ai.midi5 m5 12 110 0"));
+    CHECK(boxHasOwnTalkLine("ai-dice"));
+    CHECK(!boxHasOwnTalkLine("ai.kitchen"));
+    CHECK(!boxHasOwnTalkLine("osc~ 440"));
+
+    // the decision: exactly one box that has its own line, and nothing that asked for the pill by itself
+    CHECK(selectionPillGivesWayToWidgetLine(1, true, false, false, false));
+    CHECK(!selectionPillGivesWayToWidgetLine(1, false, false, false, false)); // a Pd box: the pill as before
+    CHECK(!selectionPillGivesWayToWidgetLine(2, true, false, false, false));  // a widget plus boxes (or several): the pill as before
+    CHECK(!selectionPillGivesWayToWidgetLine(0, true, false, false, false));
+    CHECK(!selectionPillGivesWayToWidgetLine(1, true, true, false, false));   // the widget asked for focus itself (its pencil / request)
+    CHECK(!selectionPillGivesWayToWidgetLine(1, true, false, true, false));   // a toy-box card was dropped on it
+    CHECK(!selectionPillGivesWayToWidgetLine(1, true, false, false, true));   // Play mode
+
+    // a pill that does show for a widget names it: the subject chip is "ai.midi5:", never the creation arguments
+    CHECK(selectionChipLabel(1, "ai.midi5 m5 12 110 0 3 4 5 6 7 8 9") == "ai.midi5:");
+    CHECK(selectionChipLabel(1, "ai-dice 1 2") == "ai.dice:");
+    CHECK(selectionChipLabel(1, "ai.tap:gfx") == "ai.tap:");
+    CHECK(selectionChipLabel(1, "lop~ 900") == "lop~ 900:"); // a Pd box keeps its own text
+    CHECK(selectionChipLabel(1, "aiff-read 1") == "aiff-read 1:");
+    CHECK(selectionChipLabel(2, "ai.midi5 m5") == "2 boxes:");
+}
+
 } // namespace
 
 int main()
@@ -244,6 +288,7 @@ int main()
     changeTextSaysSharedWordsOnce();
     talkLineLayoutAndChip();
     afterAnswerGeometryAndKeys();
+    widgetOwnLineIsThePill();
     if (failures) {
         std::printf("talk_line_test: %d failure(s)\n", failures);
         return 1;
