@@ -8,6 +8,7 @@
 
 #include "MCPBridgeCmdCommon.h"
 #include "MCPBridgeObjectValues.h"
+#include "Mcp/McpLuaReload.h" // night 2026-12-03: /pd/lua_reload, what the reply may claim
 
 void MCPBridge::pdObjSet(const juce::String& action, const juce::OSCMessage& msg)
 {
@@ -659,4 +660,105 @@ void MCPBridge::pdDump(const juce::String& action, const juce::OSCMessage& msg)
         sendReply(replyAddress, dumpFile);
     }
     return;
+}
+
+namespace {
+// The cables a box has (in or out), on its canvas. Pd lock held.
+int mcpCordsOf(t_canvas* cnv, t_object* o)
+{
+    int n = 0;
+    t_linetraverser t;
+    linetraverser_start(&t, cnv);
+    while (linetraverser_next_nosize(&t))
+        if (t.tr_ob == o || t.tr_ob2 == o) ++n;
+    return n;
+}
+} // namespace
+
+void MCPBridge::pdLuaReload(const juce::String& action, const juce::OSCMessage& msg)
+{
+    // /pd/lua_reload <canvas> <corrId> <tempId>        (capability lua_reload; Source/Mcp/McpLuaReload.h)
+    // PlugData's own "Reload lua object" (LuaObject.h getMenuOptions) for ONE box: `reload` to the pdluax / pdluaxjit loaders, then the box is
+    // recreated from its (reloaded) script (pd::Interface::recreateTextObject's text round trip) with its cables, and its tempId follows it.
+    // The box is resolved under the Pd lock on the message thread at the moment of use (never held across the hop), and must be a live pd-lua
+    // object on a canvas that is on screen (else nothing is sent: reason not_lua / not_visible). The reload is an undo step of Pd's own (as the menu's).
+    // Reply: /pd/lua_reload/reply/<corrId> <JSON>: {ok, reason, tempId, class, reloadSent, recreated, classReplaced, boxReplaced, cablesKept,
+    // cordsBefore, cordsAfter, idKept}. ok is true only when the box was PROVEN recreated (a new Lua class, or a new box), the cables are as many
+    // as before and the tempId names the new box; every other outcome carries its reason. No reply is ever "sent" for "reloaded".
+    juce::ignoreUnused(action);
+    auto const canvasName = msg.size() > 0 ? normalizeCanvas(getArgString(msg[0])) : juce::String();
+    auto const correlationId = msg.size() > 1 ? getArgString(msg[1]) : juce::String("0");
+    auto const tempId = msg.size() > 2 ? getArgString(msg[2]) : juce::String();
+    auto const address = "/pd/lua_reload/reply/" + correlationId;
+    auto const finish = [this, address, tempId](mcp::luareload::ReloadFacts const& f, juce::String const& cls) {
+        sendReply(address, juce::String(mcp::luareload::replyJson(tempId.toStdString(), cls.toStdString(), f, mcp::luareload::verdictOf(f))));
+    };
+
+    mcp::luareload::ReloadFacts none;
+    if (!processor || msg.size() < 3) return finish(none, {});
+    t_canvas* cnv = processor->getMcp()->getCanvasBySymbol(canvasName);
+    if (!cnv) return finish(none, {});
+    none.canvasFound = true; // from here on a refusal is about the box
+    if (!mcp::luareload::tempIdOk(tempId.toStdString())) return finish(none, {});
+
+    postMessage([proc = processor, cnv, canvasName, tempId, finish]() {
+        mcp::luareload::ReloadFacts f;
+        f.canvasFound = !mcpCanvasGone(cnv);
+        if (!f.canvasFound) return finish(f, {});
+        auto* host = proc->getMcp();
+        host->gui().hideInspectorParameters(cnv); // before the Pd work: the inspector may hold this very box
+        juce::String className;
+        {
+            sys_lock();
+            t_gobj* g = host->resolveStableId(canvasName, tempId);
+            t_object* ob = (g && mcpGobjIsLive(cnv, g)) ? pd::Interface::checkObject(g) : nullptr;
+            f.boxFound = ob != nullptr;
+            if (ob) {
+                className = juce::String::fromUTF8(class_getname(pd_class(&ob->ob_pd)));
+                f.isPdLua = mcpIsPdLuaObject(ob);
+                f.visible = cnv->gl_editor && glist_getrtext(cnv, reinterpret_cast<t_text*>(g), 0) != nullptr;
+            }
+            if (f.boxFound && f.isPdLua && f.visible) {
+                t_class* const classBefore = pd_class(&g->g_pd);
+                f.cordsBefore = mcpCordsOf(cnv, ob);
+                // Reload the lua script (as the menu does), then recreate the box from its text
+                for (char const* loader : { "pdluax", "pdluaxjit" })
+                    if (auto* l = gensym(loader); l->s_thing) {
+                        pd_typedmess(l->s_thing, gensym("reload"), 0, nullptr);
+                        f.reloaderBound = true;
+                    }
+                bool const wasAi = host->aiIntact(g);
+                char* text = nullptr;
+                int len = 0;
+                if (ob->te_binbuf) binbuf_gettext(ob->te_binbuf, &text, &len);
+                if (text) {
+                    mcp::PdOps::renameObject(cnv, g, text, static_cast<size_t>(len));
+                    freebytes(text, static_cast<size_t>(len));
+                    f.recreateRan = true;
+                    bool still = false; // the old address may be handed back to the new box: compared as a pointer only
+                    for (t_gobj* y = cnv->gl_list; y; y = y->g_next)
+                        if (y == g) { still = true; break; }
+                    t_gobj* const newObj = still ? g : pd::Interface::getNewest(cnv);
+                    t_object* const nob = newObj ? pd::Interface::checkObject(newObj) : nullptr;
+                    f.newBoxFound = nob != nullptr;
+                    if (nob) {
+                        f.newIsPdLua = mcpIsPdLuaObject(nob);
+                        f.boxReplaced = newObj != g;
+                        f.classReplaced = pd_class(&newObj->g_pd) != classBefore;
+                        f.cordsAfter = mcpCordsOf(cnv, nob);
+                        auto const rebound = host->identity.bind(cnv, tempId.toStdString(), newObj);
+                        if (rebound == mcp::IdentityService::BindResult::Same)
+                            host->identity.bumpVersion(cnv); // the recreation itself is an identity change
+                        if (wasAi && rebound != mcp::IdentityService::BindResult::Refused)
+                            host->identity.setOriginAi(newObj, McpHost::editStamp(newObj)); // a reload is no edit: the AI's own box stays its own
+                        f.idKept = rebound != mcp::IdentityService::BindResult::Refused && host->resolveStableId(canvasName, tempId) == newObj;
+                    }
+                }
+            }
+            sys_unlock();
+        }
+        host->synchroniseCanvases();
+        host->gui().repaintView(cnv);
+        finish(f, className);
+    });
 }

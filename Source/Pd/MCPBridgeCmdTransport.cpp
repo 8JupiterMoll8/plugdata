@@ -459,6 +459,10 @@ std::vector<std::string> MCPBridge::capabilityList() const
         // ai_widget plan phase 3: a widget's `ai-event <widget> <rev> <paddr> use|no|back|another` (what the artist did with a proposal) arrives as the event
         // /pd/widget_ask <use|no|back|another> <canvas> <widget> <rev> <paddr> (MCPBridgeWidgetEvent.h; at most one per widget, instance and word per 500 ms).
         "widget_event",
+        // Night 2026-12-03: /pd/lua_reload <canvas> <corrId> <tempId>: PlugData's own "Reload lua object" for ONE pd-lua box (reload to the loaders,
+        // the box recreated from its script, cables and tempId kept). Reply /pd/lua_reload/reply/<corrId> <JSON>, ok only when the recreation is proven
+        // (Source/Mcp/McpLuaReload.h; docs/mcp-bridge/NIGHT-1203-WIRE.md).
+        "lua_reload",
     };
     // P4.1 S2: the v2 listener is up (TCP 127.0.0.1, port and token in the discovery file).
     if (v2Server.running())

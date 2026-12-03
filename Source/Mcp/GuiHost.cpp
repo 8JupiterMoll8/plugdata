@@ -196,6 +196,14 @@ public:
         cc->repaint();
     }
 
+    void hideInspectorParameters(t_canvas* cnv) override
+    {
+        auto* cc = findGuiCanvasFor(proc, cnv);
+        if (!cc || !cc->editor) return;
+        if (auto* s = cc->editor->getSidebarForPanel(Sidebar::InspectorPanel))
+            s->hideParameters();
+    }
+
     void frameCreatedObjects(t_canvas* cnv, std::vector<t_gobj*> const& ptrs) override
     {
         auto* cc = findGuiCanvasFor(proc, cnv);

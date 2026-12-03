@@ -65,6 +65,7 @@ MCP_VERB(pd, "undo_peek", pdUndoPeek)
 // ── pd: objects ──
 MCP_VERB(pd, "obj_set", pdObjSet)
 MCP_VERB(pd, "obj_relabel", pdObjRelabel)
+MCP_VERB(pd, "lua_reload", pdLuaReload)
 MCP_VERB(pd, "obj_set_batch", pdObjSetBatch)
 MCP_VERB(pd, "param_get", pdParamGet)
 MCP_VERB(pd, "params", pdParams)

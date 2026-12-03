@@ -59,6 +59,9 @@ public:
     // Re-measures the box of `g` on `cnv` so a relabel (te_binbuf rewrite) shows its new text. Message thread only;
     // `g` is only compared, never dereferenced (it may be gone).
     virtual void refreshObjectText(t_canvas* cnv, t_gobj* g) = 0;
+    // Night 2026-12-03 (/pd/lua_reload): the inspector may hold a box that is about to be recreated; PlugData's own "Reload lua object"
+    // hides its parameters first ("prevent potential crash if this was selected"). Message thread only; no editor: nothing to do.
+    virtual void hideInspectorParameters(t_canvas* cnv) = 0;
     // Pans (never zooms) the view of `cnv` so freshly created objects are in sight,
     // when one of them landed outside it. Was batch_atomic's frameIfCreateOffscreen.
     virtual void frameCreatedObjects(t_canvas* cnv, std::vector<t_gobj*> const& created) = 0;

@@ -8922,6 +8922,70 @@ juce::Array<juce::var> const* arrayOf(juce::var const& v)
     return v.getArray();
 }
 
+// Night 2026-12-03: /pd/lua_reload <canvas> <corrId> <tempId> (capability lua_reload), PlugData's own "Reload lua object" for one box. The headless
+// canvas may or may not count as on screen (no editor view): a Lua stand-in is then refused as not_visible, or reloaded and PROVEN; both are right,
+// what must never happen is an ok that is not proven, a refusal without its reason, or a non-Lua box touched.
+void runLuaReloadCases(Harness& h, PluginProcessor& processor)
+{
+    std::printf("lua_reload (night 2026-12-03): one pd-lua box recreated, proven, cables kept; everything else refused with its reason\n");
+    auto* host = processor.getMcp();
+    CHECK(hasCap(h, "lua_reload", "lr0"));
+    if (!luaLikeClass) { // made by runLuaProxyCases, which runs first
+        CHECK(false);
+        return;
+    }
+    auto made = h.call("/pd/batch_atomic",
+        { "main", "lr1", 0, 0, 0, 3, 1,
+            "lr_f", 2900, 40, "obj", "f", 0,
+            "lr_lua", 2900, 100, "obj", "mcp_lualike", 0,
+            "lr_plain", 2900, 160, "obj", "lop~", 1, "100",
+            "lr_f", 0, "lr_lua", 0,
+            0, 5, 10, 0 },
+        "/pd/batch_atomic/reply/lr1");
+    CHECK(made.has_value() && made->num(0) == 3);
+    int corr = 0;
+    auto call = [&](char const* canvas, char const* tempId) {
+        auto const id = "lrl" + std::to_string(++corr);
+        auto r = h.callList("/pd/lua_reload", { A(canvas), A(id.c_str()), A(tempId) }, "/pd/lua_reload/reply/" + id);
+        CHECK(r.has_value());
+        return r ? parseJson(*r) : juce::var();
+    };
+    // 1. Nothing is claimed for what is not there: an unknown canvas, an unknown id, a malformed id.
+    {
+        auto const json = call("no_such_canvas", "lr_lua");
+        CHECK(!static_cast<bool>(json["ok"]) && json["reason"].toString() == "no_canvas" && !static_cast<bool>(json["recreated"]));
+        auto const gone = call("main", "lr_gone");
+        CHECK(!static_cast<bool>(gone["ok"]) && gone["reason"].toString() == "no_box");
+        auto const bad = call("main", "has space");
+        CHECK(!static_cast<bool>(bad["ok"]) && bad["reason"].toString() == "no_box");
+    }
+    // 2. A box that is not a Lua object is never reloaded (no `reload` message, no recreation): [lop~] and the unregistered look-alike.
+    {
+        auto const json = call("main", "lr_plain");
+        CHECK(!static_cast<bool>(json["ok"]) && json["reason"].toString() == "not_lua" && !static_cast<bool>(json["recreated"]));
+        CHECK(json["tempId"].toString() == "lr_plain" && json["class"].toString() == "lop~");
+        CHECK(static_cast<int>(json["cordsBefore"]) == 0 && static_cast<int>(json["cordsAfter"]) == 0);
+    }
+    // 3. The Lua stand-in: refused as not_visible (no view), or recreated with PROOF, its cable kept and its tempId on the new box.
+    {
+        auto const json = call("main", "lr_lua");
+        auto const reason = json["reason"].toString();
+        CHECK(json["class"].toString() == "mcp_lualike");
+        if (static_cast<bool>(json["ok"])) {
+            CHECK(reason == "ok" && static_cast<bool>(json["recreated"]) && (static_cast<bool>(json["classReplaced"]) || static_cast<bool>(json["boxReplaced"])));
+            CHECK(static_cast<bool>(json["cablesKept"]) && static_cast<int>(json["cordsBefore"]) == 1 && static_cast<int>(json["cordsAfter"]) == 1);
+            CHECK(static_cast<bool>(json["idKept"]));
+            bool resolves = false;
+            host->pdWait([&] { resolves = host->resolveStableId("main", "lr_lua") != nullptr; }, 2000);
+            CHECK(resolves); // the id follows the new box
+        } else {
+            CHECK(reason == "not_visible" || reason == "unproven"); // never ok without proof; unproven when the stand-in's class is not re-registered
+            CHECK(!static_cast<bool>(json["recreated"]) || reason != "not_visible");
+        }
+    }
+    h.call("/pd/batch_atomic", { "main", "lr9", 3, 0, 0, 0, 0, "lr_f", "lr_lua", "lr_plain", 0, 5, 10, 0 }, "/pd/batch_atomic/reply/lr9");
+}
+
 void runWidgetCallCases(Harness& h, PluginProcessor& processor)
 {
     std::printf("widget_call (ai_widget plan phase 3): one call, one collector, no control window\n");
@@ -9724,6 +9788,7 @@ int main()
             });
             runWidgetStateSeamCases(harness, processor, *bridge);
             runWidgetCallCases(harness, processor);
+            runLuaReloadCases(harness, processor);
             runWidgetEventCases(harness, processor, *bridge);
             runThingDragCases(processor, *bridge);
             runWireActivityCases(harness);
