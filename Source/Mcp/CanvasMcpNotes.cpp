@@ -313,10 +313,9 @@ juce::Rectangle<float> CanvasMcpLayer::getAnnotationScreenBounds(size_t annIndex
 
 void CanvasMcpLayer::mouseMove(MouseEvent const& e)
 {
-    // Hover feedback: brighten the note under the cursor & detect chip hovers.
+    // Hover feedback: brighten the note under the cursor and its close cross (a tag is its text and the cross, nothing below it).
     int hoverIdx = -1;
     bool hoverClose = false;
-    int hoverChip = -1;
 
     if (canvas.pd && !canvas.pd->getMcp()->session.getMcpAnnotations(overlayKey()).empty()) {
         auto const pt = e.getPosition().toFloat();
@@ -326,49 +325,25 @@ void CanvasMcpLayer::mouseMove(MouseEvent const& e)
             auto const tb = getAnnotationScreenBounds(static_cast<size_t>(i), scene);
             if (tb.isEmpty()) continue;
 
-            auto const chips = CanvasMcpLayer::getAnnotationPivotChips(anns[static_cast<size_t>(i)].text, anns[static_cast<size_t>(i)].kind);
-            float totalChipsW = 0.0f;
-            for (auto const& c : chips) totalChipsW += CanvasMcpLayer::getChipWidth(c.label) + 4.0f;
-            float const drawerW = std::max(tb.getWidth(), totalChipsW + 4.0f);
-            constexpr float drawerH = 22.0f;
-            juce::Rectangle<float> const combinedBounds(tb.getX(), tb.getY(), drawerW, tb.getHeight() + drawerH + 3.0f);
-
-            if (combinedBounds.contains(pt)) {
+            if (tb.contains(pt)) {
                 hoverIdx = i;
-                hoverClose = (pt.y <= tb.getBottom() && pt.x >= tb.getRight() - 16.0f);
-
-                if (pt.y > tb.getBottom() + 1.0f) {
-                    float curChipX = tb.getX() + 4.0f;
-                    float const chipY = tb.getY() + tb.getHeight() + 2.5f;
-                    float const chipH = drawerH - 5.0f;
-                    for (size_t ci = 0; ci < chips.size(); ++ci) {
-                        float const cw = CanvasMcpLayer::getChipWidth(chips[ci].label);
-                        juce::Rectangle<float> chipBox(curChipX, chipY, cw, chipH);
-                        if (chipBox.contains(pt)) {
-                            hoverChip = static_cast<int>(ci);
-                            break;
-                        }
-                        curChipX += cw + 4.0f;
-                    }
-                }
+                hoverClose = pt.x >= tb.getRight() - 16.0f;
                 break;
             }
         }
     }
-    if (hoverIdx != mcpNoteHover || hoverClose != mcpNoteHoverClose || hoverChip != mcpNoteHoverChip) {
+    if (hoverIdx != mcpNoteHover || hoverClose != mcpNoteHoverClose) {
         mcpNoteHover = hoverIdx;
         mcpNoteHoverClose = hoverClose;
-        mcpNoteHoverChip = hoverChip;
         repaintCanvasView();
     }
 }
 
 void CanvasMcpLayer::mouseExit(MouseEvent const& e)
 {
-    if (mcpNoteHover != -1 || mcpNoteHoverClose || mcpNoteHoverChip != -1) {
+    if (mcpNoteHover != -1 || mcpNoteHoverClose) {
         mcpNoteHover = -1;
         mcpNoteHoverClose = false;
-        mcpNoteHoverChip = -1;
         repaintCanvasView();
     }
 }
@@ -402,16 +377,8 @@ bool CanvasMcpLayer::isPointOverNote(Point<int> canvasPt) const
     for (size_t i = 0; i < anns.size(); ++i) {
         auto const tb = getAnnotationScreenBounds(i, scene);
         if (tb.isEmpty()) continue;
-        if (static_cast<int>(i) == mcpNoteHover) {
-            auto const chips = CanvasMcpLayer::getAnnotationPivotChips(anns[i].text, anns[i].kind);
-            float totalChipsW = 0.0f;
-            for (auto const& c : chips) totalChipsW += CanvasMcpLayer::getChipWidth(c.label) + 4.0f;
-            float const drawerW = std::max(tb.getWidth(), totalChipsW + 4.0f);
-            juce::Rectangle<float> combined(tb.getX(), tb.getY(), drawerW, tb.getHeight() + 25.0f);
-            if (combined.contains(pt)) return true;
-        } else if (tb.contains(pt)) {
+        if (tb.contains(pt))
             return true;
-        }
     }
     if (mcpNoteEditor && mcpNoteEditor->isVisible() && mcpNoteEditor->getBounds().contains(canvasPt))
         return true;
@@ -642,14 +609,7 @@ bool CanvasMcpLayer::handleNoteClick(Point<int> canvasPt)
         auto const tb = getAnnotationScreenBounds(static_cast<size_t>(i), scene);
         if (tb.isEmpty()) continue;
 
-        auto const chips = CanvasMcpLayer::getAnnotationPivotChips(a.text, a.kind);
-        float totalChipsW = 0.0f;
-        for (auto const& c : chips) totalChipsW += CanvasMcpLayer::getChipWidth(c.label) + 4.0f;
-        float const drawerW = std::max(tb.getWidth(), totalChipsW + 4.0f);
-        constexpr float drawerH = 22.0f;
-        juce::Rectangle<float> const combinedBounds(tb.getX(), tb.getY(), drawerW, tb.getHeight() + drawerH + 3.0f);
-
-        if (!combinedBounds.contains(pt)) continue;
+        if (!tb.contains(pt)) continue;
 
         // 1. Rightmost ~16px of the tape header is the dismiss "x"
         juce::Rectangle<float> closeZone(tb.getRight() - 16.0f, tb.getY(), 16.0f, tb.getHeight());
@@ -664,125 +624,7 @@ bool CanvasMcpLayer::handleNoteClick(Point<int> canvasPt)
             return true;
         }
 
-        // 2. Click inside the Pivot Chips drawer (pt.y > tb.getBottom())
-        if (pt.y > tb.getBottom() + 1.0f) {
-            float curChipX = tb.getX() + 4.0f;
-            float const chipY = tb.getY() + tb.getHeight() + 2.5f;
-            float const chipH = drawerH - 5.0f;
-            for (size_t ci = 0; ci < chips.size(); ++ci) {
-                float const cw = CanvasMcpLayer::getChipWidth(chips[ci].label);
-                juce::Rectangle<float> chipBox(curChipX, chipY, cw, chipH);
-                if (chipBox.contains(pt)) {
-                    auto const& chip = chips[ci];
-                    if (chip.prompt == "__undo__") {
-                        undo();
-                        mcpNoteHover = -1;
-                        mcpNoteHoverChip = -1;
-                        repaintCanvasView();
-                        return true;
-                    }
-                    if (chip.prompt == "__reply__") {
-                        // Open direct inline reply editor right below the tape!
-                        // Select target objects first so context is wired
-                        if (a.targetIds.size() > 0 || a.targetId.isNotEmpty()) {
-                            canvas.deselectAll();
-                            auto const ids = a.targetIds.size() > 0 ? a.targetIds : juce::StringArray(a.targetId);
-                            for (auto const& tid : ids) {
-                                if (auto* obj = findObjectByStableId(tid)) canvas.setSelected(obj, true);
-                            }
-                        }
-                        if (!mcpNoteEditor) {
-                            mcpNoteEditor = std::make_unique<juce::TextEditor>();
-                            mcpNoteEditor->setMultiLine(false);
-                            mcpNoteEditor->setReturnKeyStartsNewLine(false);
-                            mcpNoteEditor->setWantsKeyboardFocus(true);
-                            mcpNoteEditor->setColour(juce::TextEditor::backgroundColourId, juce::Colour(0xff16161c));
-                            mcpNoteEditor->setColour(juce::TextEditor::textColourId, juce::Colours::white);
-                            mcpNoteEditor->setColour(juce::TextEditor::outlineColourId, juce::Colour(0xff4a9eff));
-                            mcpNoteEditor->setColour(juce::TextEditor::focusedOutlineColourId, juce::Colour(0xff4a9eff));
-                            mcpNoteEditor->setColour(juce::TextEditor::highlightColourId, juce::Colour(0xff4a9eff));
-                            mcpNoteEditor->setColour(juce::CaretComponent::caretColourId, juce::Colours::white);
-                            canvas.addAndMakeVisible(*mcpNoteEditor);
-                        }
-                        beginNoteEdit(i); // review H1: remembers the note's uid too
-                        mcpNoteOpenedAt = juce::Time::getMillisecondCounter();
-                        mcpNoteEditor->onReturnKey = [this, targetId = a.targetId, targetIds = a.targetIds] {
-                            if (mcpNoteEditor && canvas.pd) {
-                                juce::String const replyTxt = mcpNoteEditor->getText().trim();
-                                if (replyTxt.isNotEmpty()) {
-                                    if (targetIds.size() > 0 || targetId.isNotEmpty()) {
-                                        canvas.deselectAll();
-                                        auto const ids = targetIds.size() > 0 ? targetIds : juce::StringArray(targetId);
-                                        for (auto const& tid : ids) {
-                                            if (auto* obj = findObjectByStableId(tid)) canvas.setSelected(obj, true);
-                                        }
-                                    }
-                                    sendPillPrompt(replyTxt, false);
-                                    if (canvas.editor) {
-                                        if (auto* cp = canvas.editor->getCopilotPanel())
-                                            cp->receiveMessage("user", replyTxt);
-                                    }
-                                    if (auto* br = canvas.pd->getMcp()->getMCPBridge())
-                                        br->sendArtistNote(targetId, replyTxt);
-                                }
-                            }
-                            mcpNoteEditIndex = -1;
-                            if (mcpNoteEditor) mcpNoteEditor->setVisible(false);
-                            repaintCanvasView();
-                        };
-                        mcpNoteEditor->onEscapeKey = [this] {
-                            mcpNoteEditIndex = -1;
-                            if (mcpNoteEditor) mcpNoteEditor->setVisible(false);
-                            repaintCanvasView();
-                        };
-                        mcpNoteEditor->onFocusLost = [this] {
-                            if (juce::Time::getMillisecondCounter() - mcpNoteOpenedAt < 500) return;
-                            mcpNoteEditIndex = -1;
-                            if (mcpNoteEditor) mcpNoteEditor->setVisible(false);
-                            repaintCanvasView();
-                        };
-                        mcpNoteEditor->setBounds(juce::roundToInt(tb.getX()),
-                                                 juce::roundToInt(tb.getY() + tb.getHeight() + 2.0f),
-                                                 juce::roundToInt(std::max(tb.getWidth(), 240.0f)), 22);
-                        mcpNoteEditor->setText(juce::String(), false);
-                        mcpNoteEditor->setTextToShowWhenEmpty("Reply to Copilot on this module... (Enter sends)", juce::Colour(0xff7088a0));
-                        mcpNoteEditor->setVisible(true);
-                        mcpNoteEditor->toFront(true);
-                        {
-                            auto* ed = mcpNoteEditor.get();
-                            juce::MessageManager::callAsync([ed] { if (ed) ed->grabKeyboardFocus(); });
-                        }
-                        repaintCanvasView();
-                        return true;
-                    }
-
-                    // Sound pivot chip clicked:
-                    // 1. Select the module objects
-                    if (a.targetIds.size() > 0 || a.targetId.isNotEmpty()) {
-                        canvas.deselectAll();
-                        auto const ids = a.targetIds.size() > 0 ? a.targetIds : juce::StringArray(a.targetId);
-                        for (auto const& tid : ids) {
-                            if (auto* obj = findObjectByStableId(tid)) canvas.setSelected(obj, true);
-                        }
-                    }
-                    // 2. Dispatch prompt
-                    sendPillPrompt(chip.prompt, false);
-                    // 3. Log to Sidebar chat
-                    if (canvas.editor) {
-                        if (auto* cp = canvas.editor->getCopilotPanel())
-                            cp->receiveMessage("user", chip.prompt);
-                    }
-                    mcpNoteHover = -1;
-                    mcpNoteHoverChip = -1;
-                    repaintCanvasView();
-                    return true;
-                }
-                curChipX += cw + 4.0f;
-            }
-            return true;
-        }
-
-        // 3. Body click on a tag: select the boxes it is about. The tag's text stays on the canvas: it is NOT added to the Copilot
+        // 2. Body click on a tag: select the boxes it is about. The tag's text stays on the canvas: it is NOT added to the Copilot
         // talk (design round 2026-11-19: canvas tags leaked into the talk as AI lines), and the sidebar is left as it is.
         if (a.targetIds.size() > 0 || a.targetId.isNotEmpty()) {
             canvas.deselectAll();

@@ -117,14 +117,6 @@ public:
     bool shouldShowAISketch() const;
     bool shouldShowAIReferences() const;
 
-    // Pivot chips of an AI note (shared with the note click/hover code in Canvas.cpp).
-    struct AnnotationPivotChip {
-        juce::String label;
-        juce::String prompt;
-    };
-    static std::vector<AnnotationPivotChip> getAnnotationPivotChips(juce::String const& text, juce::String const& kind);
-    static float getChipWidth(juce::String const& label);
-
     // ── Moved from Canvas.h (S8): AI note input, tools, studio mode, selection pill,
     //    reference images, takes, approvals. Members keep their names.
     // Input and lifecycle hooks (Source/Mcp/CanvasMcpInput.cpp), each called at the position
@@ -240,7 +232,6 @@ public:
     std::uint32_t mcpNoteOpenedAt = 0; // grace period so it can't self-close on open
     int mcpNoteHover = -1;             // hovered note index (-1 = none)
     bool mcpNoteHoverClose = false;    // hovering the dismiss "x"
-    int mcpNoteHoverChip = -1;         // hovered pivot chip index (-1 = none)
     bool mcpNoteHoverSidebar = false;  // hovering the sidebar link icon "↗"
     bool mcpNoteHoverReply = false;    // hovering the inline reply button "💬"
 

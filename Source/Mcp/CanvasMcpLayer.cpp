@@ -48,39 +48,6 @@ CanvasMcpLayer::~CanvasMcpLayer()
 }
 
 
-std::vector<CanvasMcpLayer::AnnotationPivotChip> CanvasMcpLayer::getAnnotationPivotChips(const juce::String& text, const juce::String& /*kind*/)
-{
-    juce::String lower = text.toLowerCase();
-    std::vector<AnnotationPivotChip> chips;
-
-    if (lower.contains("cutoff") || lower.contains("filter") || lower.contains("vcf") || lower.contains("lop~") || lower.contains("synth") || lower.contains("core")) {
-        chips.push_back({ "Dunkler", "Cutoff tiefer und sanfter filtern" });
-        chips.push_back({ "Bissiger", "Mehr Obertöne, Drive und Filter-Bite" });
-    } else if (lower.contains("decay") || lower.contains("envelope") || lower.contains("modulator") || lower.contains("vline~") || lower.contains("vca")) {
-        chips.push_back({ "Kürzer", "Kürzere und knackigere Hüllkurve" });
-        chips.push_back({ "Länger", "Längere Decay-Zeit für schwebenden Tail" });
-    } else if (lower.contains("control") || lower.contains("macro") || lower.contains("bay") || lower.contains("freq")) {
-        chips.push_back({ "Tief & Fett", "Tiefere Grundfrequenz und fetter Bass" });
-        chips.push_back({ "Höher", "Höhere Lage für Melodie und Lead" });
-    } else if (lower.contains("drive") || lower.contains("tanh~") || lower.contains("crunch") || lower.contains("grit")) {
-        chips.push_back({ "Cleaner", "Weniger Sättigung und Verzerrung" });
-        chips.push_back({ "Mehr Grit", "Mehr Drive und analoge Crunch-Sättigung" });
-    } else {
-        chips.push_back({ "Variieren", "Variiere die Klangfarbe und Parameter dieses Moduls" });
-        chips.push_back({ "Extremer", "Extremere Modulation und Charakter" });
-    }
-
-    chips.push_back({ "Reply", "__reply__" });
-    chips.push_back({ "Undo", "__undo__" });
-
-    return chips;
-}
-
-float CanvasMcpLayer::getChipWidth(const juce::String& label)
-{
-    return std::max(46.0f, label.length() * 6.6f + 16.0f);
-}
-
 void CanvasMcpLayer::paintUnderObjects(NVGcontext* nvg, Rectangle<int> invalidRegion)
 {
     // A graph-on-parent box renders its inner canvas through this same path (every GOP module, every frame). The
@@ -309,48 +276,6 @@ void CanvasMcpLayer::paintOverObjects(NVGcontext* nvg)
                 nanovg::nvgStrokeColor(nvg, mcpai::colour(mcp::aiInk, isCloseHover ? 1.0f : 0.6f));
                 nanovg::nvgStrokeWidth(nvg, isCloseHover ? mcp::aiLineWidthActive : mcp::aiLineWidth);
                 nanovg::nvgStroke(nvg);
-            }
-
-            // 5. Pivot chips drawer (below a hovered tag): cream, 1 px ink outline, ink text, the chosen chip inverted.
-            if (isHovered && mcpNoteEditIndex != static_cast<int>(ai)) {
-                auto const chips = getAnnotationPivotChips(a.text, a.kind);
-                float totalChipsW = 0.0f;
-                for (auto const& c : chips) totalChipsW += getChipWidth(c.label) + 4.0f;
-                float const drawerW = std::max(tape.getWidth(), totalChipsW + 4.0f);
-                float const drawerX = tape.getX();
-                float const drawerY = tape.getY() + tape.getHeight() + 2.0f;
-                float const drawerH = 22.0f;
-
-                nanovg::nvgBeginPath(nvg);
-                nanovg::nvgRoundedRect(nvg, drawerX, drawerY, drawerW, drawerH, mcp::aiRadius);
-                nanovg::nvgFillColor(nvg, mcpai::colour(mcp::aiCream));
-                nanovg::nvgFill(nvg);
-                mcpai::strokeOutline(nvg, mcp::aiInk);
-
-                float curChipX = drawerX + 4.0f;
-                float const chipY = drawerY + 2.5f;
-                float const chipH = drawerH - 5.0f;
-                for (size_t ci = 0; ci < chips.size(); ++ci) {
-                    auto const& chip = chips[ci];
-                    float const cw = getChipWidth(chip.label);
-                    bool const chosen = (mcpNoteHoverChip == static_cast<int>(ci));
-
-                    nanovg::nvgBeginPath(nvg);
-                    nanovg::nvgRoundedRect(nvg, curChipX, chipY, cw, chipH, mcp::aiRadius);
-                    if (chosen) {
-                        nanovg::nvgFillColor(nvg, mcpai::colour(mcp::aiInk));
-                        nanovg::nvgFill(nvg);
-                    } else {
-                        mcpai::strokeOutline(nvg, mcp::aiInk);
-                    }
-                    mcpnvg::nvgFontSize(nvg, 10.0f);
-                    mcpnvg::nvgFontFace(nvg, "Inter");
-                    mcpnvg::nvgTextAlign(nvg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
-                    nanovg::nvgFillColor(nvg, mcpai::colour(chosen ? mcp::aiCream : mcp::aiInk));
-                    mcpnvg::nvgText(nvg, curChipX + cw * 0.5f, chipY + chipH * 0.5f, chip.label.toRawUTF8(), nullptr);
-
-                    curChipX += cw + 4.0f;
-                }
             }
         }
     }

@@ -332,4 +332,12 @@ if [ -n "$sayWriters" ]; then
   echo "test-bridge-safety: the say board is written outside the /pd/alphi_say handler (CanvasMcpAlphiSay.cpp)" >&2
   exit 1
 fi
+# 2026-12-03 (owner: "do we need this?" -> no): an AI note tag shows only its text and the cross. The old pivot chip row (German
+# keyword-guessed chips plus Reply and Undo under a hovered tag) is gone: no chip code, no German chip labels, no chip hit zone.
+chipRow="$(grep -rnE "getAnnotationPivotChips|AnnotationPivotChip|mcpNoteHoverChip|getChipWidth|Variieren|Extremer|Dunkler|Bissiger|Mehr Grit|Tief & Fett" "$root"/Source --include=*.cpp --include=*.h --include=*.inc | codeOnly || true)"
+if [ -n "$chipRow" ]; then
+  echo "$chipRow" >&2
+  echo "test-bridge-safety: the annotation tag has a pivot chip row again (a tag shows only its text and the cross)" >&2
+  exit 1
+fi
 bash "$root/Tests/mcp/check_seam_test.sh"
