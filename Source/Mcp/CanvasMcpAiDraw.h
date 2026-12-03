@@ -35,7 +35,7 @@ inline void strokeOutline(NVGcontext* nvg, mcp::AiRgba c, float width = mcp::aiL
  *  Fact = filled blue square, Guess = outline blue square, Changed = filled red circle, Proposed = outline red circle,
  *  Look = yellow triangle, Ask = half circle (the left half filled, ink), Step = ink disc with a cream number
  *  (`number` >= 1). None draws nothing. The size is mcp::aiGlyphSize(tag). */
-inline void drawGlyph(NVGcontext* nvg, mcp::AiTag tag, float cx, float cy, int number = 0)
+inline void drawGlyph(NVGcontext* nvg, mcp::AiTag tag, float cx, float cy, int number = 0, bool hollow = false)
 {
     using mcp::AiTag;
     float const size = mcp::aiGlyphSize(tag);
@@ -100,6 +100,37 @@ inline void drawGlyph(NVGcontext* nvg, mcp::AiTag tag, float cx, float cy, int n
             mcpnvg::nvgTextAlign(nvg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
             nanovg::nvgFillColor(nvg, colour(mcp::aiCream));
             mcpnvg::nvgText(nvg, cx, cy + 0.5f, juce::String(number).toRawUTF8(), nullptr);
+        }
+        break;
+    case AiTag::Tweak: // night 2026-12-03 (v37): "Alphi changed it" = a yellow square in an ink line; hollow = just the line (not measured, or old)
+        nanovg::nvgBeginPath(nvg);
+        nanovg::nvgRect(nvg, cx - half + 0.5f, cy - half + 0.5f, size - 1.0f, size - 1.0f);
+        if (!hollow) {
+            nanovg::nvgFillColor(nvg, colour(mcp::aiYellow));
+            nanovg::nvgFill(nvg);
+        }
+        strokeOutline(nvg, mcp::aiInk, 1.2f);
+        break;
+    case AiTag::Warn: // "something is wrong" = a red triangle
+        nanovg::nvgBeginPath(nvg);
+        nanovg::nvgMoveTo(nvg, cx, cy - half);
+        nanovg::nvgLineTo(nvg, cx + half, cy + half - 0.5f);
+        nanovg::nvgLineTo(nvg, cx - half, cy + half - 0.5f);
+        nanovg::nvgClosePath(nvg);
+        if (!hollow) {
+            nanovg::nvgFillColor(nvg, colour(mcp::aiRed));
+            nanovg::nvgFill(nvg);
+        }
+        strokeOutline(nvg, hollow ? mcp::aiRed : mcp::aiInk, hollow ? 1.2f : mcp::aiLineWidth);
+        break;
+    case AiTag::Info: // "good to know" = a blue circle
+        nanovg::nvgBeginPath(nvg);
+        nanovg::nvgCircle(nvg, cx, cy, half - (hollow ? 0.5f : 0.0f));
+        if (!hollow) {
+            nanovg::nvgFillColor(nvg, colour(mcp::aiBlue));
+            nanovg::nvgFill(nvg);
+        } else {
+            strokeOutline(nvg, mcp::aiBlue, 1.2f);
         }
         break;
     case AiTag::None:

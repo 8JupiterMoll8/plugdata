@@ -543,6 +543,11 @@ public:
         CanvasMcpLayer* layer;
     };
     std::unique_ptr<TagAgeTimer> mcpTagAgeTimer;
+    // Night 2026-12-03 (McpTagFace.h): what the timer does when it fires, on the message thread: a tag whose life is over leaves the list; a tag that
+    // watches its box looks at the box's text again (the AI's own changes since the tag, in AnswerMarks, are not hers): when she changed it, the tag
+    // goes and her short red "you turned it to <new>" note takes its place. Then one repaint (which arms the next moment).
+    void tickTags();
+    double mcpTagPaintedAtS = 0.0; // the hi-res moment (s) the tags were last painted: the timer repaints only when a face changed since
     double mcpTagAgeArmedAt = -1.0; // the moment the timer is armed for (review M2)
     // Fork night B: the overlay panel's one "calm" switch (settings overlays.ai_calm): every AI tag but the newest grey, the
     // regions, ghosts and marks at mcp::tags::kCalmAlpha. The artist's own notes are never calmed. Read in updateOverlays.

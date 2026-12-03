@@ -250,8 +250,11 @@ CanvasMcpLayer::AnnotationFrame CanvasMcpLayer::getAnnotationFrame(size_t annInd
         return frame; // all target boxes deleted -> auto-prune
 
     auto const origin = juce::Point<float>(static_cast<float>(canvas.canvasOrigin.x), static_cast<float>(canvas.canvasOrigin.y));
-    float const tagW = std::min(annotationMaxWidthPx, mcp::aiTagWidthPx(static_cast<size_t>(a.text.length())) + annotationCloseSlotPx);
-    float const tagH = mcp::aiTagHeightPx;
+    // The frame of a tag: the old plain frame for an old payload, the v37 card's (taller, wider) when it carries a bold line / measured / a life
+    // (McpTagFace.h; the same size the bridge used to place it).
+    auto const faceSize = a.faceSize(annotationCloseSlotPx, annotationMaxWidthPx);
+    float const tagW = faceSize.w;
+    float const tagH = faceSize.h;
     bool stackedOnLine = false;
 
     if (!grpBounds.isEmpty()) {

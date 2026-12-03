@@ -14,6 +14,7 @@
 #include "Utility/NVGTextShim.h"
 
 #include "Mcp/CanvasMcpLayer.h"
+#include "Mcp/CanvasMcpTagCard.h" // night 2026-12-03: the v37 card, the stop mark, her red note
 #include "Mcp/CanvasMcpAiDraw.h"
 #include "Canvas.h"
 #include "Object.h"
@@ -204,12 +205,18 @@ void CanvasMcpLayer::paintOverObjects(NVGcontext* nvg)
         // Fork night B (McpTagBook.h): an AI tag turns grey with age ("an old tag is not proof"), and under calm every AI tag but the
         // newest is grey. Her notes never. The next moment a tag greys repaints once (a one-shot timer, nothing loops).
         double const tagNow = juce::Time::getMillisecondCounterHiRes() * 0.001;
+        mcpTagPaintedAtS = tagNow;
         int const newestAi = mcp::tags::newestAiTag(anns, [](auto const& n) { return n.isArtist(); });
-        armTagAgeTimer(mcp::tags::nextGreyAt(anns, tagNow, [](auto const& n) { return mcp::tags::AgeFacts { n.t, n.greyAfterS, n.isArtist() }; }), tagNow);
+        // Night 2026-12-03: also a card's strip minute, a running-out bar's frames and its end, a watched box's look (McpTagFace.h nextFaceEventAt)
+        armTagAgeTimer(mcp::tagface::nextFaceEventAt(anns, tagNow, [](auto const& n) {
+            return mcp::tagface::FaceTimes { n.t, n.herNote ? 0.0 : n.greyAfterS, n.isArtist(), n.measured, n.lifeS, n.watch };
+        }), tagNow);
         for (size_t ai = 0; ai < anns.size(); ++ai) {
             auto const& a = anns[ai];
-            if (a.text.isEmpty()) continue;
-            bool const tagGrey = mcp::tags::drawGrey(mcp::tags::tagIsGrey(tagNow, a.t, a.greyAfterS, a.isArtist()), mcpCalm,
+            if (a.text.isEmpty() && a.title.isEmpty()) continue;
+            double const ageS = tagNow - a.t;
+            if (mcp::tagface::lifeIsOver(ageS, a.lifeS)) continue; // its bar is out: the tick takes it off the list
+            bool const tagGrey = !a.herNote && mcp::tags::drawGrey(mcp::tags::tagIsGrey(tagNow, a.t, a.greyAfterS, a.isArtist()), mcpCalm,
                 static_cast<int>(ai) == newestAi, a.isArtist());
             auto const frame = getAnnotationFrame(ai, scene);
             auto const& tape = frame.tag;
@@ -245,20 +252,53 @@ void CanvasMcpLayer::paintOverObjects(NVGcontext* nvg)
                 mcpai::strokeOutline(nvg, mcp::aiGrey);
             }
 
-            // 3. The glyph (the artist's own notes have none: plain ink text) and the text with its halo.
+            // 2b. Night 2026-12-03 (v37): a stop mark's red frame on the stopped box and its dotted "silent from here" line; her red frame when she
+            //     edited the box. An old tag's marks fade with it.
+            if (!frame.group.isEmpty() && (a.mark == "stop" || a.herNote)) {
+                float const markAlpha = tagGrey && !isHovered ? mcp::tags::kAgedAlpha : 1.0f;
+                mcpai::drawRedFrame(nvg, frame.group, markAlpha);
+                if (a.mark == "stop") {
+                    juce::Rectangle<float> toBox;
+                    if (a.markTo.isNotEmpty())
+                        if (auto* to = findObjectByStableId(a.markTo))
+                            toBox = to->getObjectBounds().toFloat().translated(static_cast<float>(canvas.canvasOrigin.x), static_cast<float>(canvas.canvasOrigin.y));
+                    mcpai::drawStopLine(nvg, frame.group, toBox, a.markLabel.isEmpty() ? juce::String("silent from here") : a.markLabel, canvasBg, markAlpha);
+                }
+            }
+
+            auto const look = mcp::tagface::tagLookOf(a.faceFacts(), tagGrey, ageS);
+            if (look.card) {
+                // 3a. The card: a bold line, a second line, MEASURED only when the tag says so, dashed when a change is not measured, grey when old.
+                mcpai::TagCard card;
+                card.frame = tape;
+                card.glyph = mcp::tagface::canvasTagOf(a.kind.toStdString());
+                card.look = look;
+                card.title = a.title;
+                card.text = a.text;
+                card.grey = tagGrey && !isHovered;
+                card.hovered = isHovered;
+                card.closeHovered = isCloseHover;
+                card.lifeLeft = mcp::tagface::lifeLeft(ageS, a.lifeS);
+                card.closeSlot = annotationCloseSlotPx;
+                mcpai::drawTagCard(nvg, card);
+                continue;
+            }
+
+            // 3b. The glyph (the artist's own notes have none: plain ink text) and the text with its halo. Her red note: red words, no glyph.
             float const midY = tape.getCentreY();
-            {
+            if (!look.redNote) {
                 NVGScopedState scopedGlyph(nvg);
                 if (tagGrey && !isHovered) // an old (or calmed) tag's shape fades; hovering shows it whole again
                     nanovg::nvgGlobalAlpha(nvg, mcp::tags::kAgedAlpha);
-                mcpai::drawGlyph(nvg, mcp::aiTagOf(a.kind.toStdString()), tape.getX() + mcp::aiTagGlyphSlotPx * 0.5f - 2.0f, midY);
+                mcpai::drawGlyph(nvg, mcp::tagface::canvasTagOf(a.kind.toStdString()), tape.getX() + mcp::aiTagGlyphSlotPx * 0.5f - 2.0f, midY);
             }
-            float const textLeft = tape.getX() + mcp::aiTagGlyphSlotPx;
+            float const textLeft = tape.getX() + (look.redNote ? 2.0f : mcp::aiTagGlyphSlotPx);
             {
                 NVGScopedState scopedText(nvg);
                 // The frame cuts a text that is longer than it: never drawn past it, never over the close cross.
-                nanovg::nvgScissor(nvg, textLeft - 1.0f, tape.getY(), std::max(20.0f, tape.getWidth() - mcp::aiTagGlyphSlotPx - annotationCloseSlotPx), tape.getHeight());
-                mcpai::drawHaloText(nvg, textLeft, midY, a.text.toRawUTF8(), canvasBg, mcpai::colour(tagGrey && !isHovered ? mcp::aiGrey : mcp::aiInk));
+                nanovg::nvgScissor(nvg, textLeft - 1.0f, tape.getY(), std::max(20.0f, tape.getWidth() - (textLeft - tape.getX()) - annotationCloseSlotPx), tape.getHeight());
+                mcpai::drawHaloText(nvg, textLeft, midY, a.text.toRawUTF8(), canvasBg,
+                    mcpai::colour(look.redNote ? mcp::aiRed : (tagGrey && !isHovered ? mcp::aiGrey : mcp::aiInk)));
                 nanovg::nvgResetScissor(nvg);
             }
 
@@ -1933,7 +1973,94 @@ void CanvasMcpLayer::armTagAgeTimer(std::optional<double> nextAtS, double nowS)
 void CanvasMcpLayer::TagAgeTimer::timerCallback()
 {
     stopTimer();
-    layer->repaintCanvasView();
+    layer->tickTags(); // repaints when something changed, and arms the next moment itself
+}
+
+void CanvasMcpLayer::tickTags()
+{
+    if (!canvas.pd)
+        return;
+    auto& session = canvas.pd->getMcp()->session;
+    auto const anns = session.getMcpAnnotations(overlayKey());
+    if (anns.empty())
+        return;
+    auto patchPtr = canvas.patch.getPointer();
+    t_canvas* cnv = patchPtr ? patchPtr.get() : nullptr;
+    double const now = juce::Time::getMillisecondCounterHiRes() * 0.001;
+
+    std::vector<std::uint64_t> gone;                                           // tags that leave the list
+    std::vector<std::pair<std::uint64_t, juce::String>> seenAgain;             // tags that saw the AI's own change: their snapshot follows
+    std::vector<McpSession::McpAnnotation> notes;                              // her red notes to add
+    for (auto const& a : anns) {
+        if (a.isArtist())
+            continue;
+        if (mcp::tagface::lifeIsOver(now - a.t, a.lifeS)) {
+            gone.push_back(a.uid);
+            continue;
+        }
+        if (a.herNote || !a.watch || a.targetId.isEmpty())
+            continue;
+        auto* o = findObjectByStableId(a.targetId);
+        if (!o || !o->gui)
+            continue; // the box is gone: the paint prunes the tag with it
+        auto const current = mcp::talkline_detail::oneLine(o->gui->getText().toString().toStdString());
+        std::vector<std::string> aiAfter;
+        if (cnv)
+            for (auto const& m : canvas.pd->getMcp()->answerMarks.since(cnv, a.watchMs))
+                if (m.box == o->getPointer())
+                    aiAfter.push_back(m.after);
+        if (a.watchText.isEmpty()) { // the first look: this is what the tag saw
+            seenAgain.emplace_back(a.uid, juce::String::fromUTF8(current.c_str()));
+            continue;
+        }
+        switch (mcp::tagface::watchVerdict(a.watchText.toStdString(), current, aiAfter)) {
+        case mcp::tagface::WatchVerdict::Same:
+            break;
+        case mcp::tagface::WatchVerdict::AiChanged:
+            seenAgain.emplace_back(a.uid, juce::String::fromUTF8(current.c_str()));
+            break;
+        case mcp::tagface::WatchVerdict::HerEdit: {
+            gone.push_back(a.uid);
+            McpSession::McpAnnotation note;
+            note.herNote = true;
+            note.kind = "turned";
+            note.targetId = a.targetId;
+            note.mergeKey = "turned:" + a.targetId;
+            note.text = juce::String::fromUTF8(mcp::tagface::turnedWords(a.watchText.toStdString(), current).c_str());
+            note.t = now;
+            note.lifeS = mcp::tagface::kTurnedNoteS;
+            note.greyAfterS = 0.0;
+            notes.push_back(note);
+            break;
+        }
+        }
+    }
+    bool const listChanged = !gone.empty() || !notes.empty();
+    // under the overlay lock, by uid: a note she adds meanwhile (or a merge that reordered the list) is never lost
+    if (listChanged || !seenAgain.empty())
+    session.editMcpAnnotations(overlayKey(), [&](std::vector<McpSession::McpAnnotation>& list) {
+        list.erase(std::remove_if(list.begin(), list.end(), [&](McpSession::McpAnnotation const& n) {
+            if (std::find(gone.begin(), gone.end(), n.uid) != gone.end()) return true;
+            for (auto const& note : notes)
+                if (n.herNote && n.mergeKey == note.mergeKey) return true; // her newer note on the same box replaces the older
+            return false;
+        }), list.end());
+        for (auto& n : list)
+            for (auto const& s : seenAgain)
+                if (n.uid == s.first) n.watchText = s.second;
+        for (auto const& note : notes)
+            list.push_back(note);
+    });
+
+    // A repaint only when the list or a tag's face changed since the last paint (a watched box that did not change costs no frame); the next moment is
+    // armed here, so the poll of a watched box goes on without painting.
+    auto const after = session.getMcpAnnotations(overlayKey());
+    auto const timesOf = [](auto const& n) {
+        return mcp::tagface::FaceTimes { n.t, n.herNote ? 0.0 : n.greyAfterS, n.isArtist(), n.measured, n.lifeS, n.watch };
+    };
+    if (listChanged || mcp::tagface::faceChangedBetween(after, mcpTagPaintedAtS, now, timesOf))
+        repaintCanvasView();
+    armTagAgeTimer(mcp::tagface::nextFaceEventAt(after, now, timesOf), now);
 }
 
 NVGcolor CanvasMcpLayer::aiCordColour(Connection const* c, NVGcolor normal) const

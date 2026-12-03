@@ -365,7 +365,7 @@ void CanvasMcpLayer::collectAnswerScene(std::vector<mcp::TalkRect>& overlays, st
     if (showTags) { // the tags exactly where they are drawn and clicked (the one frame function)
         auto const anns = session.getMcpAnnotations(overlayKey());
         for (std::size_t i = 0; i < anns.size(); ++i) {
-            if (anns[i].text.isEmpty())
+            if (anns[i].text.isEmpty() && anns[i].title.isEmpty())
                 continue;
             auto const tag = getAnnotationFrame(i, scene).tag;
             if (!tag.isEmpty())
@@ -434,6 +434,9 @@ std::uint64_t CanvasMcpLayer::answerSceneSignature() const
         h = mcp::aiHashMix(h, a.x);
         h = mcp::aiHashMix(h, a.y);
         h = mcp::aiHashMix(h, a.text.length());
+        h = mcp::aiHashMix(h, a.title.length()); // a card is taller and wider than a plain tag (night 2026-12-03)
+        h = mcp::aiHashMix(h, a.measured);
+        h = mcp::aiHashMix(h, a.lifeS > 0.0 ? 1 : 0);
         h = mcp::aiHashMix(h, a.targetId.hashCode());
         h = mcp::aiHashMix(h, a.targetIds.size());
     }

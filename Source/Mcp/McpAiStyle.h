@@ -75,7 +75,10 @@ constexpr float aiTagWidthPx(std::size_t characters)
 
 // -------------------------------------------------------------------------------------------------------- tags
 
-enum class AiTag { None, Fact, Guess, Changed, Proposed, Look, Ask, Step };
+// Night 2026-12-03 (owner picture v37, canvas tags): Tweak = a yellow square ("Alphi changed it"), Warn = a red triangle ("something is wrong"),
+// Info = a blue circle ("good to know"). They are drawn for the AI's tags on the CANVAS (mcp::tagface::canvasTagOf, McpTagFace.h); aiTagOf below
+// (the Copilot panel, the card) keeps language A.
+enum class AiTag { None, Fact, Guess, Changed, Proposed, Look, Ask, Step, Tweak, Warn, Info };
 
 namespace aistyle_detail {
 

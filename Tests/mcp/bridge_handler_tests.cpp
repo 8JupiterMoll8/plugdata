@@ -8620,6 +8620,116 @@ void runTagMergeCases(Harness& h, PluginProcessor& processor)
     clearMain(h, "tm18");
 }
 
+// Night 2026-12-03 (owner picture v37): /pd/ai_annotate's optional card fields. An old payload (text + kind) stays a plain tag with none of them; a card
+// carries a bold line (title, or param + before + after + unit), measured (true / false / not said), lifeMs, a stop mark; a tag on a box watches it.
+void runTweakTagCases(Harness& h, PluginProcessor& processor)
+{
+    std::printf("tweak tags (v37): card fields on /pd/ai_annotate, old payloads stay plain\n");
+    clearMain(h, "tt1");
+    auto made = h.call("/pd/batch_atomic",
+        { "main", "tt2", 0, 0, 0, 3, 0,
+            "tt_lop", 200, 200, "obj", "lop~", 1, "900",
+            "tt_osc", 200, 100, "obj", "osc~", 1, "220",
+            "tt_out", 200, 300, "obj", "throw~", 1, "mix",
+            0, 5, 10, 0 },
+        "/pd/batch_atomic/reply/tt2");
+    CHECK(made.has_value() && made->num(0) == 3);
+    auto* host = processor.getMcp();
+    auto& session = host->session;
+    t_canvas* mainCnv = nullptr;
+    host->pdWait([&] { mainCnv = host->getCanvasBySymbol("main"); }, 3000);
+    CHECK(mainCnv != nullptr);
+    if (!mainCnv) return;
+    auto const annotate = [&](char const* corr, juce::String const& json) {
+        return h.call("/pd/ai_annotate", { "main", corr, json, "merge" }, std::string("/pd/ai_annotate/reply/") + corr, 5000);
+    };
+    auto const find = [&](char const* key) {
+        for (auto const& n : session.getMcpAnnotations(mainCnv))
+            if (n.mergeKey == key) return n;
+        return McpSession::McpAnnotation {};
+    };
+    auto const keyCount = [&](char const* key) {
+        int c = 0;
+        for (auto const& n : session.getMcpAnnotations(mainCnv))
+            if (n.mergeKey == key) ++c;
+        return c;
+    };
+    CHECK(annotate("tt3", "[]").has_value());
+
+    // 1. An old payload: a plain tag, none of the card fields, the reply carries none of them.
+    auto r1 = annotate("tt4", R"([{"target":"tt_osc","text":"saw","kind":"info","key":"k_old"}])");
+    CHECK(r1.has_value() && r1->num(0) == 1);
+    {
+        auto const n = find("k_old");
+        CHECK(n.text == "saw" && n.title.isEmpty() && n.measured == -1 && n.lifeS == 0.0 && n.mark.isEmpty() && !n.herNote);
+        CHECK(!n.faceFacts().hasTitle && !mcp::tagface::tagLookOf(n.faceFacts(), false, 1.0).card);
+    }
+    // 2. A measured change: the bold line is composed, the text is the second line, the strip will read MEASURED.
+    auto r2 = annotate("tt5", R"([{"target":"tt_lop","kind":"changed","key":"k_cut","param":"cutoff","before":900,"after":2400,"unit":"Hz","text":"bright 258 -> 444 Hz","measured":true}])");
+    CHECK(r2.has_value() && r2->num(0) == 1);
+    {
+        auto const n = find("k_cut");
+        CHECK(n.title.toStdString() == "cutoff 900 \xE2\x86\x92 2400 Hz");
+        CHECK(n.text == "bright 258 -> 444 Hz" && n.measured == 1 && n.watch && n.watchMs != 0);
+        auto const look = mcp::tagface::tagLookOf(n.faceFacts(), false, 1.0);
+        CHECK(look.card && look.strip && !look.dashed && look.stripText == "MEASURED");
+        CHECK(n.faceFacts().glyph == mcp::AiTag::Tweak);
+        CHECK(r2->str(1).contains("\"measured\": true") || r2->str(1).contains("\"measured\":true"));
+        CHECK(r2->str(1).contains("cutoff 900"));
+    }
+    // 3. A change nothing measured: "changed / not measured", dashed, no strip, whatever the payload leaves out.
+    auto r3 = annotate("tt6", R"([{"target":"tt_osc","kind":"changed","key":"k_nm","measured":false}])");
+    CHECK(r3.has_value() && r3->num(0) == 1);
+    {
+        auto const n = find("k_nm");
+        CHECK(n.title == "changed" && n.text == "not measured" && n.measured == 0);
+        auto const look = mcp::tagface::tagLookOf(n.faceFacts(), false, 1.0);
+        CHECK(look.card && look.dashed && !look.strip);
+    }
+    // ... and a change that says nothing of measuring is not measured either
+    CHECK(annotate("tt6b", R"([{"target":"tt_osc","kind":"change","key":"k_nm2","title":"hip 80 Hz"}])").has_value());
+    {
+        auto const n = find("k_nm2");
+        CHECK(n.measured == -1 && n.title == "hip 80 Hz" && n.text == "not measured");
+        CHECK(!mcp::tagface::tagLookOf(n.faceFacts(), false, 1.0).strip);
+    }
+    // 4. A solo tag with a running-out bar (a blue circle), no strip.
+    CHECK(annotate("tt7", R"([{"target":"tt_osc","kind":"info","key":"k_solo","title":"solo \u00b7 30 s","lifeMs":30000}])").has_value());
+    {
+        auto const n = find("k_solo");
+        CHECK(n.title == juce::String::fromUTF8("solo \xC2\xB7 30 s") && n.lifeS == 30.0 && n.measured == -1);
+        auto const look = mcp::tagface::tagLookOf(n.faceFacts(), false, 1.0);
+        CHECK(look.card && look.bar && !look.strip && n.faceFacts().glyph == mcp::AiTag::Info);
+    }
+    // 5. A stop mark: a red triangle, the red frame and the dotted line to the next box.
+    CHECK(annotate("tt8", R"([{"target":"tt_lop","kind":"warn","key":"k_stop","title":"signal stops","text":"here \u00b7 gain 0","mark":"stop","markTo":"tt_out"}])").has_value());
+    {
+        auto const n = find("k_stop");
+        CHECK(n.mark == "stop" && n.markTo == "tt_out" && n.markLabel == "silent from here" && n.faceFacts().glyph == mcp::AiTag::Warn);
+    }
+    CHECK(annotate("tt8b", R"([{"target":"tt_lop","kind":"warn","key":"k_stop2","text":"x","mark":"stop","markTo":"bad id","markLabel":"nothing below"}])").has_value());
+    {
+        auto const n = find("k_stop2");
+        CHECK(n.mark == "stop" && n.markTo.isEmpty() && n.markLabel == "nothing below"); // an implausible id is no target
+        CHECK(!mcp::tagface::tagLookOf(n.faceFacts(), false, 1.0).card); // a stop mark alone does not make a card
+    }
+    // 6. Fields of the wrong type are no fields: never a number the AI did not send, never a measurement it did not claim.
+    CHECK(annotate("tt9", R"([{"target":"tt_osc","kind":"info","key":"k_bad","text":"x","measured":"yes","lifeMs":"soon","before":{"a":1},"after":[2],"mark":"go"}])").has_value());
+    {
+        auto const n = find("k_bad");
+        CHECK(n.measured == -1 && n.lifeS == 0.0 && n.title.isEmpty() && n.mark.isEmpty());
+        CHECK(!mcp::tagface::tagLookOf(n.faceFacts(), false, 1.0).card);
+    }
+    // 7. watch: false turns the watch off; a tag at a point (no box) never watches
+    CHECK(annotate("tt10", R"([{"target":"tt_osc","kind":"changed","key":"k_nw","title":"x","watch":false},{"x":10,"y":10,"kind":"changed","key":"k_pt","title":"y"}])").has_value());
+    CHECK(keyCount("k_nw") == 1 && !find("k_nw").watch);
+    CHECK(keyCount("k_pt") == 1 && !find("k_pt").watch && find("k_pt").title == "y");
+    // 8. An item with a bold line and no text is words enough (it is not a removal); one with neither is
+    CHECK(annotate("tt11", R"([{"target":"tt_lop","kind":"info","key":"k_cut","text":"","title":""}])").has_value());
+    CHECK(keyCount("k_cut") == 0); // merge removal: nothing left under that key
+    clearMain(h, "tt12");
+}
+
 // S6.6 (audit A20): the live props of an IEM GUI carry its label, so a control the builder named (`hsl ... morph_s
 // morph_r morph`) can be read back as named. The label slot is iemgui_new_getnames' index + 2 in each constructor:
 // hsl/vsl/nbx 8, tgl 4, bng 6, hradio/vradio 6. An `empty` label is no label: the property is absent.
@@ -9801,6 +9911,7 @@ int main()
             runAlphiSayCases(harness, processor);
             runOverlayCanvasCases(harness, processor);
             runTagMergeCases(harness, processor);
+            runTweakTagCases(harness, processor);
             runEarCases(harness, processor);
             runChatListenerCases(harness, *bridge);
             runPillLaneCases(harness, *bridge);

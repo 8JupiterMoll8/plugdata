@@ -195,8 +195,9 @@ McpSession::McpAnnotation placeTagNear(t_canvas* cnv, t_gobj* g, McpSession::Mcp
     pd::Interface::getObjectBounds(cnv, g, &x, &y, &w, &h);
     float const ox = static_cast<float>(x), oy = static_cast<float>(y);
     float const ow = static_cast<float>(w), oh = static_cast<float>(h);
-    float const nw = a.text.length() * 7.0f + 28.0f; // approximate note size
-    constexpr float nh = 18.0f;
+    auto const face = a.faceSize(16.0f, 380.0f); // night 2026-12-03: a card is taller and wider than a plain tag (McpTagFace.h)
+    float const nw = a.title.isEmpty() && !a.herNote && a.measured == -1 && a.lifeS <= 0.0 ? a.text.length() * 7.0f + 28.0f : face.w; // plain: the old estimate
+    float const nh = face.h;
     // Avoid overlapping ANY object or existing note.
     std::vector<juce::Rectangle<float>> avoid;
     for (t_gobj* y2 = cnv->gl_list; y2; y2 = y2->g_next) {
@@ -206,7 +207,7 @@ McpSession::McpAnnotation placeTagNear(t_canvas* cnv, t_gobj* g, McpSession::Mcp
                            static_cast<float>(bw), static_cast<float>(bh));
     }
     for (auto const& an : others)
-        avoid.emplace_back(an.x - 6.0f, an.y - 9.0f, an.text.length() * 7.0f + 28.0f, 18.0f);
+        avoid.emplace_back(an.x - 6.0f, an.y - 9.0f, std::max(an.text.length() * 7.0f + 28.0f, an.faceSize(16.0f, 380.0f).w), an.faceSize(16.0f, 380.0f).h);
     for (auto const& rg : canvasRegions) {
         if (rg.title.isNotEmpty())
             avoid.emplace_back(rg.x, rg.y, rg.w, 24.0f);
@@ -241,6 +242,47 @@ McpSession::McpAnnotation placeTagNear(t_canvas* cnv, t_gobj* g, McpSession::Mcp
     a.leaderX = chosen.lx;
     a.leaderY = chosen.ly;
     return a;
+}
+
+// Night 2026-12-03 (owner picture v37, McpTagFace.h, docs/mcp-bridge/NIGHT-1203-WIRE.md): the card fields of one item, all optional, into the note.
+// An item with none of them stays the plain text tag it always was. Returns whether the tag should watch its box for her edit (an item's "watch",
+// default: a tag on a box that is a card or says "changed").
+bool parseCardFields(juce::DynamicObject const& o, McpSession::McpAnnotation& a)
+{
+    using namespace mcp::tagface;
+    auto const isNumber = [](juce::var const& v) { return v.isDouble() || v.isInt() || v.isInt64(); };
+    auto const word = [&](char const* key, int maxChars) {
+        auto const v = o.getProperty(key);
+        return v.isString() ? v.toString().substring(0, maxChars).toStdString() : std::string();
+    };
+    auto const value = [&](char const* key) -> std::string {
+        auto const v = o.getProperty(key);
+        if (v.isString()) return v.toString().substring(0, 24).toStdString();
+        return isNumber(v) ? formatTweakNumber(static_cast<double>(v)) : std::string();
+    };
+    auto title = detail::cutUtf8(word("title", 80), kTitleMaxBytes);
+    if (title.empty()) title = composeTweakTitle(word("param", 24), value("before"), value("after"), word("unit", 8));
+    a.title = juce::String::fromUTF8(title.c_str());
+    auto const measured = o.getProperty("measured");
+    a.measured = measured.isBool() ? (static_cast<bool>(measured) ? 1 : 0) : -1;
+    auto const life = o.getProperty("lifeMs");
+    a.lifeS = isNumber(life) ? lifeFromMs(static_cast<double>(life)) : 0.0;
+    if (word("mark", 8) == "stop") {
+        a.mark = "stop";
+        auto const to = word("markTo", 128);
+        if (mcp::tags::plausibleTempId(to)) a.markTo = juce::String::fromUTF8(to.c_str());
+        auto const label = detail::cutUtf8(word("markLabel", 40), 80);
+        a.markLabel = juce::String::fromUTF8(label.empty() ? "silent from here" : label.c_str());
+    }
+    bool const tweak = canvasTagOf(a.kind.toStdString()) == AiTag::Tweak;
+    bool const rich = a.title.isNotEmpty() || a.measured != -1 || a.lifeS > 0.0;
+    if (rich && tweak) { // "changed, not measured": the words are never missing, and a change never claims a number
+        if (a.title.isEmpty()) a.title = "changed";
+        if (a.measured != 1 && a.text.isEmpty()) a.text = "not measured";
+    }
+    auto const watch = o.getProperty("watch");
+    bool const onBox = o.getProperty("target").toString().isNotEmpty();
+    return onBox && (watch.isBool() ? static_cast<bool>(watch) : (rich || tweak));
 }
 
 using TagEdit = mcp::tags::TagEdit<McpSession::McpAnnotation>;
@@ -317,6 +359,7 @@ void MCPBridge::pdAiAnnotate(const juce::String& action, const juce::OSCMessage&
                 a.text = o->getProperty("text").toString();
                 a.kind = o->getProperty("kind").toString();
                 if (keyed && a.isArtist()) a.kind = "info"; // never in her hand
+                bool const wantWatch = parseCardFields(*o, a); // night 2026-12-03: title / before / after / measured / lifeMs / mark (all optional)
                 a.t = juce::Time::getMillisecondCounterHiRes() * 0.001;
                 a.mergeKey = o->getProperty("key").toString().substring(0, 128);
                 {
@@ -325,7 +368,7 @@ void MCPBridge::pdAiAnnotate(const juce::String& action, const juce::OSCMessage&
                     a.greyAfterS = mcp::tags::greyAfterFromMs(g.isDouble() || g.isInt() || g.isInt64() ? static_cast<double>(g) : -1.0);
                 }
                 auto target = o->getProperty("target").toString();
-                if (a.text.isEmpty()) {
+                if (a.text.isEmpty() && a.title.isEmpty()) {
                     // merge: an item without words takes the AI tags of its key away (its box may be gone already)
                     auto const key = a.mergeKey.isNotEmpty() ? a.mergeKey : target;
                     if (mode == mcp::tags::AnnotateMode::Merge && key.isNotEmpty())
@@ -336,6 +379,12 @@ void MCPBridge::pdAiAnnotate(const juce::String& action, const juce::OSCMessage&
                     t_gobj* g = proc->getMcp()->resolveStableId(canvasName, target);
                     if (!g) continue;
                     a.targetId = target;
+                    // Night 2026-12-03: the tag watches this box (the canvas takes the text it shows at its first look): if the text is no longer
+                    // that and the AI did not change it (AnswerMarks since this moment), she did
+                    if (wantWatch) {
+                        a.watch = true;
+                        a.watchMs = mcp::answerNowMs();
+                    }
                     // review M1: the AI tag this item replaces is not in its successor's way (else the tag jumps sides each update)
                     auto const key = a.keyForMerge();
                     if (mode == mcp::tags::AnnotateMode::Merge && key.isNotEmpty())
@@ -366,6 +415,12 @@ void MCPBridge::pdAiAnnotate(const juce::String& action, const juce::OSCMessage&
             d->setProperty("leaderX", an.leaderX);
             d->setProperty("leaderY", an.leaderY);
             if (an.mergeKey.isNotEmpty()) d->setProperty("key", an.mergeKey);
+            // night 2026-12-03: what the card will say (so the server can tell a tweak tag landed as a card, not as plain text)
+            if (an.title.isNotEmpty()) d->setProperty("title", an.title);
+            if (an.measured != -1) d->setProperty("measured", an.measured == 1);
+            if (an.lifeS > 0.0) d->setProperty("lifeMs", static_cast<int>(an.lifeS * 1000.0 + 0.5));
+            if (an.mark.isNotEmpty()) d->setProperty("mark", an.mark);
+            if (an.watch) d->setProperty("watching", true);
             details.append(d);
         }
         juce::Array<juce::var> replyArgs;
@@ -691,9 +746,9 @@ void MCPBridge::pdMoodboard(const juce::String& action, const juce::OSCMessage& 
                 imagesArr.add(juce::var(o));
             }
             for (auto const& a : proc->getMcp()->session.getMcpAnnotationsOfAllCanvases()) {
-                if (a.text.isEmpty()) continue;
+                if ((a.text.isEmpty() && a.title.isEmpty()) || a.herNote) continue;
                 auto* o = new juce::DynamicObject();
-                o->setProperty("text", a.text);
+                o->setProperty("text", a.title.isEmpty() ? a.text : (a.text.isEmpty() ? a.title : a.title + " - " + a.text)); // a card's bold line first
                 o->setProperty("kind", a.kind);
                 o->setProperty("targetId", a.targetId);
                 notesArr.add(juce::var(o));

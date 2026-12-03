@@ -27,6 +27,7 @@
 #include "Mcp/McpFlowMode.h"
 #include "Mcp/McpOverlayStore.h" // regions, tags and ghosts: one list per canvas
 #include "Mcp/McpAlphi.h"
+#include "Mcp/McpTagFace.h"       // night 2026-12-03: the card facts of a tag (title, measured, life, her edit)
 #include "Mcp/McpAlphiSay.h"
 #include "Mcp/McpEarBands.h" // ai.ear: band levels of the final output
 #include "Pd/MCPBridgeAcLevel.h" // V1 AC taps (JUCE-free)
@@ -126,6 +127,37 @@ struct McpSession {
         }
         bool isArtist() const { return kind.equalsIgnoreCase("artist"); }
         juce::String keyForMerge() const { return mergeKey.isNotEmpty() ? mergeKey : targetId; }
+
+        // Night 2026-12-03 (owner picture v37; McpTagFace.h, docs/mcp-bridge/NIGHT-1203-WIRE.md): the card's own facts. All optional: a note
+        // without them is the plain text tag it always was. `text` is the card's second line when there is a title.
+        juce::String title;              // the bold first line ("cutoff 900 -> 2400 Hz"), composed from param / before / after / unit or given
+        int measured = -1;               // -1 the tag does not say, 0 not measured, 1 measured (the black MEASURED strip)
+        double lifeS = 0.0;              // a running-out bar of this many seconds; the tag goes when it is out (0 = none)
+        juce::String mark;               // "" | "stop": a red frame on the box and a dotted line "silent from here"
+        juce::String markTo;             // the box the dotted line runs to (a tempId; empty = 40 px down)
+        juce::String markLabel;          // the words beside the dotted line
+        bool watch = false;              // the tag watches its box: when the box's text is no longer what the tag saw and the AI did not change it, SHE did
+        juce::String watchText;          // ... what the tag saw (the box's text as the canvas shows it, taken at the first look after the tag was placed)
+        std::int64_t watchMs = 0;        // when (mcp::answerNowMs) the tag was placed; the AI's changes since then are in AnswerMarks
+        bool herNote = false;            // the short red "you turned it to ..." the canvas leaves when she edited the box (never sent by the AI)
+
+        mcp::tagface::TagFaceFacts faceFacts() const
+        {
+            mcp::tagface::TagFaceFacts f;
+            f.glyph = mcp::tagface::canvasTagOf(kind.toStdString());
+            f.hasTitle = title.isNotEmpty();
+            f.measured = measured;
+            f.lifeS = lifeS;
+            f.turned = herNote;
+            return f;
+        }
+        /** The frame of this tag in patch px: the old plain frame for an old payload, the card's for a v37 one. */
+        mcp::tagface::TagSize faceSize(float closeSlot, float maxW) const
+        {
+            auto const first = static_cast<std::size_t>(title.isNotEmpty() ? title.length() : text.length());
+            auto const second = static_cast<std::size_t>(title.isNotEmpty() ? text.length() : 0);
+            return mcp::tagface::tagSizeOf(faceFacts(), first, second, closeSlot, maxW);
+        }
     };
     mcp::CanvasOverlayLists<McpAnnotation> mcpAnnotationLists;
     std::vector<McpAnnotation> getMcpAnnotations(OverlayKey canvas) const { juce::ScopedLock sl(mcpOverlayLock); return mcpAnnotationLists.get(canvas); }
