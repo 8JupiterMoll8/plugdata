@@ -336,13 +336,20 @@ public:
         juce::String sentence;
         mcp::TalkWork work;
         std::int64_t provenMs = 0;          // when the server's word arrived (a later mark is not ticked)
+        juce::String provenLine;            // the `ai` line that carried the server's word: an explanation says its first words (2026-12-03)
         std::vector<mcp::AnswerMark> marks; // checked against the live boxes when the line came
         std::vector<juce::Component::SafePointer<Object>> markObjs; // their boxes, resolved once (paint never scans)
         std::vector<mcp::BubbleRow> rows;
-        std::vector<juce::String> rowText;  // the rows as drawn (fitted once, not per frame)
+        struct Line { // one drawn line of the bubble: a row wraps to up to kBubbleLinesPerRow of them; the tick sits on a row's first
+            juce::String text;
+            bool tick = false;
+        };
+        std::vector<Line> lines;            // the rows as drawn (wrapped once, not per frame)
+        bool keys = true;                   // the keep / no / another / words tab: not for a pure explanation (mcp::answerKeysShown)
         float bubbleW = 0.0f;
-        juce::Rectangle<int> placedFor;     // the anchor the head's place was found for (boxes are scanned only when it changes)
-        float placedDx = 0.0f;              // how far right of the anchor the head goes so it covers no box
+        juce::Rectangle<int> placedFor;     // the subject the view's place was found for
+        std::uint64_t placedSig = 0;        // ... and the scene (her boxes, the AI's tags, regions and ghosts): the place is found again only when one changed
+        mcp::AfterAnswerGeo placed;         // where the view stands (mcp::placeAfterAnswer)
         mcp::AfterAnswerGeo geo;            // as last drawn (canvas px): the tab's clicks
         juce::Rectangle<int> drawn;         // everything it drew last (repaint + hit area)
     } mcpAfter;
@@ -351,6 +358,12 @@ public:
     void closeAfterAnswer();
     void refreshAfterAnswer();
     void paintAfterAnswer(NVGcontext* nvg);
+    // What his view must stand beside (canvas component px): every rectangle the AI draws on this canvas that is on show (its tags, region
+    // washes and name bands, ghost boxes and wires) into `overlays`, and her boxes into `boxes`.
+    void collectAnswerScene(std::vector<mcp::TalkRect>& overlays, std::vector<mcp::TalkRect>& boxes) const;
+    // A hash of what collectAnswerScene reads (her boxes' bounds, the AI's tags, regions and ghosts, what shows) without building the
+    // rectangles (no tag is placed): the view's place is found again only when it changes.
+    std::uint64_t answerSceneSignature() const;
     bool handleAfterAnswerClick(juce::Point<int> canvasPt);
     bool isPointOverAfterAnswer(juce::Point<int> canvasPt) const;
     bool afterAnswerLive() const;

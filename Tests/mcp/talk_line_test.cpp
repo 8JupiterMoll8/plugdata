@@ -220,7 +220,8 @@ void afterAnswerGeometryAndKeys()
     CHECK(g.tab.y > g.head.y + kHeadH);            // under his head
     CHECK(g.bubble.h == 3 * kBubbleRowH + 2 * kBubblePadY);
     float const cx = g.head.x + kHeadW * 0.5f;
-    CHECK(g.bubble.x + g.bubble.w * 0.5f == cx && g.tab.x + g.tab.w * 0.5f == cx);
+    CHECK(g.tab.x + g.tab.w * 0.5f == cx);         // the tab is centred under the head
+    CHECK(g.bubble.x == g.head.x - kBubbleHeadInset); // the bubble starts at the head and runs right (2026-12-03: it never reaches back over the selection)
     for (int i = 0; i < kTabKeys; ++i) {
         auto r = answerKeyRect(g.tab, i);
         CHECK(answerKeyAt(g.tab, r.x + 5, r.y + 5) == static_cast<AnswerKey>(i + 1));
@@ -274,6 +275,220 @@ void widgetOwnLineIsThePill()
     CHECK(selectionChipLabel(2, "ai.midi5 m5") == "2 boxes:");
 }
 
+
+// ---- 2026-12-03 readable after-answer (owner live: the head, bubble and keys lay ON TOP of two canvas tags) ----
+
+// A pretend font: every code point is 7 px wide (a cut mid-word or a missed wrap shows up as a width, not as a pixel guess).
+float fakeWidth(std::string const& s)
+{
+    float n = 0;
+    for (unsigned char c : s)
+        if ((c & 0xC0) != 0x80) n += 7.0f;
+    return n;
+}
+
+bool anyIntersects(TalkRect a, std::vector<TalkRect> const& rs)
+{
+    for (auto const& r : rs)
+        if (r.w > 0 && r.h > 0 && a.intersects(r)) return true;
+    return false;
+}
+
+void firstWordsCutAtAWord()
+{
+    CHECK(firstWords("short answer") == "short answer");
+    // under the limit: whole, one line, blanks collapsed
+    CHECK(firstWords("  two\n lines\t here ") == "two lines here");
+    // over it: cut at a word, never in the middle of one, with the ellipsis
+    std::string const longText = "[moses] splits a stream in two: numbers below the split go out the left outlet, the rest go right";
+    auto const f = firstWords(longText);
+    CHECK(f.size() >= 10 && f.size() <= 60 + 3); // 60 code points, the ellipsis is 3 bytes
+    CHECK(f.compare(f.size() - 3, 3, "\xE2\x80\xA6") == 0);
+    auto const body = f.substr(0, f.size() - 3);
+    CHECK(longText.compare(0, body.size(), body) == 0);        // a prefix of the answer
+    CHECK(longText[body.size()] == ' ');                       // that ends where a word ends
+    CHECK(body.back() != ' ' && body.back() != ',' && body.back() != ':');
+    // one very long word: hard cut at the limit
+    auto const g = firstWords(std::string(100, 'x'));
+    CHECK(g == std::string(60, 'x') + "\xE2\x80\xA6");
+    // a code point is never split
+    std::string utf;
+    for (int i = 0; i < 80; ++i) utf += "\xC3\xA9"; // 80 x e-acute
+    auto const h = firstWords(utf);
+    CHECK(h == [] { std::string o; for (int i = 0; i < 60; ++i) o += "\xC3\xA9"; return o + "\xE2\x80\xA6"; }());
+    CHECK(firstWords("").empty());
+    CHECK(firstWords("   ").empty());
+    // the cut can be asked shorter
+    CHECK(firstWords("one two three four", 9) == "one two\xE2\x80\xA6");
+}
+
+void wrapWordsKeepsWordsWhole()
+{
+    auto w = [](std::string_view t, float room, std::size_t maxLines) { return wrapWords(t, room, maxLines, fakeWidth); };
+    // fits: one line
+    auto one = w("hello world", 200.0f, 3);
+    CHECK(one.size() == 1 && one[0] == "hello world");
+    // wraps at blanks: no line wider than the room, no word cut, nothing lost
+    auto many = w("splits a stream in two numbers below the split", 14 * 7.0f, 6);
+    std::string joined;
+    for (auto const& l : many) {
+        CHECK(fakeWidth(l) <= 14 * 7.0f);
+        joined += (joined.empty() ? "" : " ") + l;
+    }
+    CHECK(joined == "splits a stream in two numbers below the split");
+    CHECK(many.size() >= 3);
+    // a word wider than a line is split by code points (and nothing is lost)
+    auto big = w(std::string(30, 'y'), 10 * 7.0f, 5);
+    CHECK(big.size() == 3 && big[0] == std::string(10, 'y') && big[2] == std::string(10, 'y'));
+    // too many lines: the last one ends in the ellipsis and still fits
+    auto cut = w("aaa bbb ccc ddd eee fff ggg hhh", 8 * 7.0f, 2);
+    CHECK(cut.size() == 2);
+    CHECK(fakeWidth(cut.back()) <= 8 * 7.0f);
+    CHECK(cut.back().size() >= 3 && cut.back().compare(cut.back().size() - 3, 3, "\xE2\x80\xA6") == 0);
+    CHECK(w("", 100.0f, 3).empty());
+    CHECK(w("   ", 100.0f, 3).empty());
+}
+
+void explainedRowSaysTheAnswersFirstWords()
+{
+    // an explanation: the row is the answer's first words, the honest tick kept; no change rows
+    auto rows = answerRows({}, parseTalkWork("explained"), INT64_MAX, "[moses] splits a stream in two: numbers below the split go left, the rest right");
+    CHECK(rows.size() == 1 && rows[0].tick);
+    CHECK(rows[0].text != "explained on the canvas");
+    CHECK(rows[0].text.rfind("[moses] splits a stream", 0) == 0);
+    CHECK(rows[0].text.size() <= 60 + 3);
+    // no sentence at hand: the old plain receipt
+    rows = answerRows({}, parseTalkWork("explained"));
+    CHECK(rows.size() == 1 && rows[0].text == "explained on the canvas" && rows[0].tick);
+    // the sentence is for an explanation only: a change keeps its change rows
+    std::vector<AnswerMark> marks { { &cA, &b1, AnswerMarkKind::Changed, "lop~ 2400", "lop~ 900", 0 } };
+    rows = answerRows(marks, parseTalkWork("changed=1"), INT64_MAX, "I closed the filter a bit");
+    CHECK(rows.size() == 1 && rows[0].text == "lop~ 2400 \xE2\x86\x92 900");
+}
+
+void keysOnlyWhereThereIsSomethingToKeep()
+{
+    // a pure explanation, nothing the engine changed: no keys (the tick says it)
+    CHECK(!answerKeysShown(parseTalkWork("explained"), 0));
+    CHECK(!answerKeysShown(parseTalkWork("explained measured=-14.0"), 0));
+    // a change, an idea (a new box), or a turn nothing is known about: the keys stay
+    CHECK(answerKeysShown(parseTalkWork("changed=2"), 2));
+    CHECK(answerKeysShown(parseTalkWork("changed"), 0));
+    CHECK(answerKeysShown(parseTalkWork("explained"), 1)); // the engine did change a box: that is something to keep
+    CHECK(answerKeysShown(TalkWork {}, 0));
+    CHECK(answerKeysShown(parseTalkWork("measured=-20"), 0));
+    // no tab, no keys: a click at the origin hits nothing
+    TalkRect const none {};
+    CHECK(answerKeyAt(none, 5, 5) == AnswerKey::None);
+    CHECK(answerKeyAt(none, 20, 10) == AnswerKey::None);
+}
+
+void geometryWithoutTabAndLeftwards()
+{
+    auto g = afterAnswerGeometry({ 100, 100, 80, 22 }, 240.0f, 2, false);
+    CHECK(g.tab.w == 0 && g.tab.h == 0); // no tab when there are no keys
+    CHECK(g.bubble.h == 2 * kBubbleRowH + 2 * kBubblePadY);
+    // the bubble no longer straddles the head: it starts at the head and runs right, so it never reaches back over the selection
+    CHECK(g.bubble.x >= g.head.x - 8.0f);
+    CHECK(g.bubble.right() > g.head.right());
+    auto l = afterAnswerGeometry({ 100, 100, 80, 22 }, 240.0f, 2, true, true);
+    CHECK(l.bubble.right() <= l.head.right() + 8.0f); // leftwards: the bubble runs left of the head
+    CHECK(l.bubble.x < l.head.x);
+}
+
+std::vector<TalkRect> boxesOf(std::vector<TalkRect> a, std::vector<TalkRect> const& b)
+{
+    a.insert(a.end(), b.begin(), b.end());
+    return a;
+}
+
+void placementAvoidsEveryOverlayAndBox()
+{
+    // the owner's picture: two boxes, an AI tag right of each; his view was drawn right over the tags
+    TalkRect const colors { 100, 100, 90, 22 }, moses { 100, 160, 90, 22 };
+    TalkRect const subject { 100, 100, 90, 82 };
+    TalkRect const tagA { 204, 100, 170, 22 }, tagB { 204, 160, 160, 22 };
+    std::vector<TalkRect> const overlays { tagA, tagB };
+    std::vector<TalkRect> const boxes { colors, moses };
+    for (bool tab : { true, false }) {
+        auto g = placeAfterAnswer(subject, overlays, boxes, 280.0f, 2, tab);
+        auto const fp = afterAnswerFootprint(g);
+        CHECK(!anyIntersects(fp, overlays));
+        CHECK(!anyIntersects(fp, boxes));
+        CHECK(g.side == AnswerSide::Right);
+        CHECK(g.head.x >= tagA.right() + 8.0f); // right of the whole subject + tags cluster
+        CHECK((g.tab.w > 0.0f) == tab);
+    }
+    // the old geometry (head 36 px from the boxes) is what landed on the tags: prove the test can see it
+    auto old = afterAnswerGeometry(subject, 280.0f, 2);
+    CHECK(anyIntersects(afterAnswerFootprint(old), overlays));
+
+    // right is taken by a box: below the cluster
+    std::vector<TalkRect> const wall { { 400, 0, 300, 400 } };
+    auto below = placeAfterAnswer(subject, overlays, boxesOf(boxes, wall), 280.0f, 2, true);
+    CHECK(below.side == AnswerSide::Below);
+    CHECK(!anyIntersects(afterAnswerFootprint(below), overlays));
+    CHECK(!anyIntersects(afterAnswerFootprint(below), boxesOf(boxes, wall)));
+    CHECK(afterAnswerFootprint(below).y >= 182.0f); // under the subject (and its tags)
+
+    // right and below taken: left of the cluster
+    TalkRect const farSubject { 500, 100, 90, 82 };
+    std::vector<TalkRect> const hemmed { farSubject, { 640, 0, 300, 400 }, { 0, 215, 1200, 300 } };
+    auto left = placeAfterAnswer(farSubject, {}, hemmed, 280.0f, 2, true);
+    CHECK(left.side == AnswerSide::Left);
+    CHECK(!anyIntersects(afterAnswerFootprint(left), hemmed));
+    CHECK(afterAnswerFootprint(left).right() <= 500.0f);
+
+    // a region wash around the subject is an overlay too: he stands beside it, not on it
+    TalkRect const region { 80, 70, 360, 140 };
+    auto reg = placeAfterAnswer(subject, { region, tagA, tagB }, boxes, 280.0f, 2, true);
+    CHECK(!anyIntersects(afterAnswerFootprint(reg), { region, tagA, tagB }));
+    CHECK(afterAnswerFootprint(reg).x >= region.right());
+
+    // a ghost box in the way, a note stacked under the tags: still clear
+    TalkRect const ghost { 400, 90, 120, 22 }, stacked { 204, 186, 150, 22 };
+    std::vector<TalkRect> const mixed { tagA, tagB, ghost, stacked };
+    auto mx = placeAfterAnswer(subject, mixed, boxes, 280.0f, 3, true);
+    CHECK(!anyIntersects(afterAnswerFootprint(mx), mixed));
+    CHECK(!anyIntersects(afterAnswerFootprint(mx), boxes));
+}
+
+void placementNeverCoversAnythingWhatEverTheScene()
+{
+    // surrounded on every side: past the rightmost thing in the way (the canvas edge), never on it
+    TalkRect const subject { 300, 300, 80, 22 };
+    std::vector<TalkRect> boxes { subject };
+    for (float x = 0; x < 900; x += 120)
+        for (float y = 0; y < 700; y += 60)
+            if (!(x >= 240 && x < 420 && y >= 240 && y < 420)) boxes.push_back({ x, y, 110, 40 });
+    auto g = placeAfterAnswer(subject, {}, boxes, 300.0f, 3, true);
+    CHECK(!anyIntersects(afterAnswerFootprint(g), boxes));
+    CHECK(g.side == AnswerSide::Edge);
+
+    // a deterministic scatter of boxes and overlays: whatever the scene, nothing is covered
+    unsigned seed = 12345;
+    auto rnd = [&seed](int n) { seed = seed * 1664525u + 1013904223u; return static_cast<int>((seed >> 8) % static_cast<unsigned>(n)); };
+    for (int scene = 0; scene < 300; ++scene) {
+        TalkRect const sub { static_cast<float>(rnd(600)), static_cast<float>(rnd(400)), static_cast<float>(40 + rnd(120)), static_cast<float>(20 + rnd(100)) };
+        std::vector<TalkRect> bx { sub };
+        std::vector<TalkRect> ov;
+        for (int i = 0, n = rnd(14); i < n; ++i) bx.push_back({ static_cast<float>(rnd(900)), static_cast<float>(rnd(600)), static_cast<float>(30 + rnd(160)), static_cast<float>(16 + rnd(60)) });
+        for (int i = 0, n = rnd(8); i < n; ++i) ov.push_back({ static_cast<float>(rnd(900)), static_cast<float>(rnd(600)), static_cast<float>(30 + rnd(220)), static_cast<float>(16 + rnd(80)) });
+        // a tag next to the subject, as the bridge puts one
+        ov.push_back({ sub.right() + 14, sub.y, 120, 22 });
+        bool const tab = rnd(2) == 0;
+        auto g2 = placeAfterAnswer(sub, ov, bx, static_cast<float>(120 + rnd(200)), static_cast<std::size_t>(1 + rnd(6)), tab);
+        auto const fp = afterAnswerFootprint(g2);
+        CHECK(!anyIntersects(fp, bx));
+        CHECK(!anyIntersects(fp, ov));
+        if (anyIntersects(fp, bx) || anyIntersects(fp, ov)) break; // one broken scene is enough to read
+    }
+    // an empty canvas: right of the subject, as always
+    auto free = placeAfterAnswer({ 100, 100, 80, 22 }, {}, { { 100, 100, 80, 22 } }, 200.0f, 1, true);
+    CHECK(free.side == AnswerSide::Right);
+    CHECK(free.head.x >= 180.0f + 8.0f && free.head.x <= 180.0f + 80.0f);
+}
+
 } // namespace
 
 int main()
@@ -288,6 +503,13 @@ int main()
     talkLineLayoutAndChip();
     afterAnswerGeometryAndKeys();
     widgetOwnLineIsThePill();
+    firstWordsCutAtAWord();
+    wrapWordsKeepsWordsWhole();
+    explainedRowSaysTheAnswersFirstWords();
+    keysOnlyWhereThereIsSomethingToKeep();
+    geometryWithoutTabAndLeftwards();
+    placementAvoidsEveryOverlayAndBox();
+    placementNeverCoversAnythingWhatEverTheScene();
     if (failures) {
         std::printf("talk_line_test: %d failure(s)\n", failures);
         return 1;

@@ -22,6 +22,11 @@
 //    kit) keeps the floating pill closed on a plain selection; its subject chip, where a pill does show, is the widget's name.
 //  - afterAnswerGeometry / answerKeyAt: where the head, the bubble and the yellow tab (keep / no / another / words) go, and what a
 //    click on the tab is.
+//  - placeAfterAnswer (2026-12-03, owner live: his view lay ON TOP of two canvas tags): the view goes BESIDE the subject, its tags and
+//    every other AI overlay (regions, ghosts, notes) and every box: right of the whole cluster, else below, else left, else past the
+//    right edge of what was in the way. The canvas hands it the rectangles; it never covers one (tested with a scatter of scenes).
+//  - firstWords / wrapWords / answerKeysShown: the bubble reads (13.5 px, wrapped at words, an explanation says the answer's first
+//    words with the honest tick), and a pure explanation has no keep / no / another / words row (nothing to keep).
 
 #include <algorithm>
 #include <chrono>
@@ -93,7 +98,96 @@ inline std::string oneLine(std::string_view s, std::size_t limit = kAnswerMarkCh
     return out;
 }
 
+// The UTF-8 sequence length a lead byte announces (a stray continuation byte counts as one).
+inline std::size_t utf8Len(unsigned char lead)
+{
+    return lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC0 ? 2 : 1;
+}
+
+// The byte offset after the first `n` code points of `s` (all of it when it has fewer).
+inline std::size_t bytesOfFirst(std::string_view s, std::size_t n)
+{
+    std::size_t i = 0;
+    for (std::size_t k = 0; k < n && i < s.size(); ++k) i += std::min(utf8Len(static_cast<unsigned char>(s[i])), s.size() - i);
+    return i;
+}
+
+inline std::size_t codePoints(std::string_view s)
+{
+    std::size_t n = 0;
+    for (char c : s)
+        if ((static_cast<unsigned char>(c) & 0xC0) != 0x80) ++n;
+    return n;
+}
+
 } // namespace talkline_detail
+
+constexpr std::size_t kExplainedChars = 60;       // an explanation's first words in the bubble
+constexpr char const* kEllipsis = "\xE2\x80\xA6"; // U+2026
+
+// The first ~`maxChars` code points of an answer for the bubble: one line, whole when it fits, else cut where a word ends (never in the
+// middle of one, no trailing comma or colon) and closed with the ellipsis; a single word longer than the limit is cut at the limit.
+inline std::string firstWords(std::string_view text, std::size_t maxChars = kExplainedChars)
+{
+    auto const line = talkline_detail::oneLine(text, text.size() + 1);
+    if (talkline_detail::codePoints(line) <= maxChars) return line;
+    auto const cut = talkline_detail::bytesOfFirst(line, maxChars);
+    std::size_t end = cut;
+    if (line[cut] != ' ') { // the limit falls inside a word: back to the blank before it (a lone long word keeps the hard cut)
+        auto const blank = line.rfind(' ', cut);
+        if (blank != std::string::npos && blank > 0) end = blank;
+    }
+    while (end > 0 && (line[end - 1] == ' ' || line[end - 1] == ',' || line[end - 1] == ';' || line[end - 1] == ':' || line[end - 1] == '-')) --end;
+    return line.substr(0, end) + kEllipsis;
+}
+
+// `text` wrapped at blanks into lines no wider than `maxW` (`widthOf(std::string)` measures one); a word wider than a line is split by
+// code points; more than `maxLines` lines: the last one is cut to fit with the ellipsis. Empty text: no lines.
+template <typename Measure>
+std::vector<std::string> wrapWords(std::string_view text, float maxW, std::size_t maxLines, Measure&& widthOf)
+{
+    std::vector<std::string> words;
+    for (std::size_t i = 0; i < text.size();) {
+        while (i < text.size() && (text[i] == ' ' || text[i] == '\t' || text[i] == '\n' || text[i] == '\r')) ++i;
+        std::size_t const st = i;
+        while (i < text.size() && !(text[i] == ' ' || text[i] == '\t' || text[i] == '\n' || text[i] == '\r')) ++i;
+        if (i > st) words.emplace_back(text.substr(st, i - st));
+    }
+    std::vector<std::string> lines;
+    std::string cur;
+    for (auto const& word : words) {
+        std::string w = word;
+        while (!w.empty()) {
+            auto const trial = cur.empty() ? w : cur + " " + w;
+            if (widthOf(trial) <= maxW) {
+                cur = trial;
+                break;
+            }
+            if (!cur.empty()) { // the line is full: the word starts the next one
+                lines.push_back(cur);
+                cur.clear();
+                continue;
+            }
+            std::size_t n = talkline_detail::codePoints(w); // alone and still too wide: the longest start that fits (at least one code point)
+            while (n > 1 && widthOf(w.substr(0, talkline_detail::bytesOfFirst(w, n))) > maxW) --n;
+            auto const take = talkline_detail::bytesOfFirst(w, n);
+            lines.push_back(w.substr(0, take));
+            w.erase(0, take);
+        }
+    }
+    if (!cur.empty()) lines.push_back(cur);
+    if (maxLines > 0 && lines.size() > maxLines) {
+        lines.resize(maxLines);
+        auto& last = lines.back();
+        while (!last.empty() && widthOf(last + kEllipsis) > maxW) {
+            auto const blank = last.rfind(' ');
+            if (blank != std::string::npos && blank > 0) last.resize(blank);
+            else last.resize(talkline_detail::bytesOfFirst(last, talkline_detail::codePoints(last) - 1));
+        }
+        last += kEllipsis;
+    }
+    return lines;
+}
 
 class AnswerMarks {
 public:
@@ -224,7 +318,11 @@ inline std::string beforeTail(std::string const& before, std::string const& afte
 
 // `provenMs`: when the server's word arrived; a change row is ticked only for a mark made at or before it (a later change of the
 // AI's was not part of what that word proved). Default: every mark (the word came after all of them).
-inline std::vector<BubbleRow> answerRows(std::vector<AnswerMark> const& marks, TalkWork const& work, std::int64_t provenMs = INT64_MAX)
+//
+// `sentence`: the AI line that carried the server's word (the pill line of the turn). An explanation says its first words (with the same
+// honest tick, the word proved it) instead of the bare receipt; without one the row is the receipt.
+inline std::vector<BubbleRow> answerRows(std::vector<AnswerMark> const& marks, TalkWork const& work, std::int64_t provenMs = INT64_MAX,
+    std::string_view sentence = {})
 {
     std::vector<BubbleRow> rows;
     bool const proved = work.kind == TalkWorkKind::Changed;
@@ -239,8 +337,10 @@ inline std::vector<BubbleRow> answerRows(std::vector<AnswerMark> const& marks, T
         rows.push_back({ "+ " + std::to_string(marks.size() - shown) + " more", false });
     if (marks.empty() && proved)
         rows.push_back({ work.changes > 0 ? "changed " + std::to_string(work.changes) + (work.changes == 1 ? " thing" : " things") : std::string("changed it"), true });
-    if (work.kind == TalkWorkKind::Explained)
-        rows.push_back({ "explained on the canvas", true });
+    if (work.kind == TalkWorkKind::Explained) {
+        auto const words = firstWords(sentence);
+        rows.push_back({ words.empty() ? std::string("explained on the canvas") : words, true });
+    }
     if (work.hasDb) {
         if (work.db > kAudibleDb)
             rows.push_back({ "measured: audible " + std::to_string(static_cast<int>(work.db >= 0 ? work.db + 0.5 : work.db - 0.5)) + " dB", true });
@@ -248,6 +348,13 @@ inline std::vector<BubbleRow> answerRows(std::vector<AnswerMark> const& marks, T
             rows.push_back({ "measured: silent", false });
     }
     return rows;
+}
+
+// The keep / no / another / words row is for something to keep: a change, an idea (a new box), or a turn nothing is known about. A pure
+// explanation (the server proved only `explained`, and the engine changed no box) has nothing to keep: the tick in the bubble is enough.
+inline bool answerKeysShown(TalkWork const& work, std::size_t markCount)
+{
+    return !(work.kind == TalkWorkKind::Explained && markCount == 0);
 }
 
 // -------------------------------------------------------------------------------------------------------- the talk line (the pill)
@@ -376,30 +483,167 @@ inline std::string selectionChipLabel(std::size_t count, std::string_view firstT
 
 struct TalkRect {
     float x = 0, y = 0, w = 0, h = 0;
+    float right() const { return x + w; }
+    float bottom() const { return y + h; }
     bool contains(float px, float py) const { return px >= x && py >= y && px < x + w && py < y + h; }
+    // Share area (touching edges do not count; an empty rectangle shares none).
+    bool intersects(TalkRect const& o) const { return w > 0 && h > 0 && o.w > 0 && o.h > 0 && x < o.right() && o.x < right() && y < o.bottom() && o.y < bottom(); }
 };
 
 constexpr float kHeadW = 56.0f, kHeadH = 36.0f; // alphi-style.md 6 (the widget's head)
 constexpr float kHeadGap = 36.0f;               // between the selection and his head
-constexpr float kBubbleRowH = 20.0f, kBubblePadY = 6.0f, kBubbleTail = 8.0f;
+// The bubble reads at 100 % (owner 2026-12-03: "hard to read"): 13.5 px type, a line is kBubbleRowH high, a row may wrap.
+constexpr float kBubbleTextPx = 13.5f;
+constexpr float kBubbleRowH = 21.0f, kBubblePadY = 9.0f, kBubblePadX = 14.0f, kBubbleTail = 8.0f;
+constexpr float kBubbleTextMaxW = 264.0f;       // a line of the bubble wraps at this width (canvas px at zoom 1)
+constexpr std::size_t kBubbleLinesPerRow = 2;   // a row wraps to at most this many lines (the rest is the ellipsis)
+constexpr float kBubbleTickRoom = 26.0f;        // the tick disc's column at the bubble's right
 constexpr float kTabKey = 26.0f, kTabGap = 2.0f, kTabPad = 4.0f;
 constexpr int kTabKeys = 4;
+constexpr float kBubbleHeadInset = 4.0f;        // the bubble starts this far left of the head (rightwards) or ends this far right of it (leftwards)
+constexpr float kFootprintPad = 6.0f;           // air around everything he draws
+constexpr float kPlaceGap = 8.0f;               // the padded footprint stays this far from the cluster it stands beside
+constexpr float kClusterReach = 20.0f;          // an overlay this near the subject (a tag's leader is at most 14 px) belongs to its cluster
+
+// Which way the view stands from the subject: beside it (right), under it, left of it, or past the right edge of what was in the way.
+enum class AnswerSide { Right, Below, Left, Edge };
 
 struct AfterAnswerGeo {
-    TalkRect head, bubble, tab;
+    TalkRect head, bubble, tab; // tab: empty (0 x 0) when there are no keys
+    AnswerSide side = AnswerSide::Right;
 };
 
-// `anchor`: the selection the artist asked about (canvas px); `bubbleW`: the bubble's measured width; `rows`: its lines.
-inline AfterAnswerGeo afterAnswerGeometry(TalkRect anchor, float bubbleW, std::size_t rows)
+// The group with the head at (headX, headY): the bubble above it (`lines` lines of text), the tab under it (no tab: an empty rect).
+// `bubbleLeft`: the bubble runs left of the head (the view stands left of the subject), else it runs right of it.
+inline AfterAnswerGeo afterAnswerGeometryAt(float headX, float headY, float bubbleW, std::size_t lines, bool withTab, bool bubbleLeft)
 {
     AfterAnswerGeo g;
-    g.head = { anchor.x + anchor.w + kHeadGap, anchor.y + std::max(0.0f, (anchor.h - kHeadH) * 0.5f), kHeadW, kHeadH };
-    float const bh = static_cast<float>(std::max<std::size_t>(rows, 1)) * kBubbleRowH + 2.0f * kBubblePadY;
+    g.head = { headX, headY, kHeadW, kHeadH };
+    float const bh = static_cast<float>(std::max<std::size_t>(lines, 1)) * kBubbleRowH + 2.0f * kBubblePadY;
     float const cx = g.head.x + kHeadW * 0.5f;
-    g.bubble = { cx - bubbleW * 0.5f, g.head.y - kBubbleTail - bh - 6.0f, bubbleW, bh };
-    float const tw = kTabKeys * kTabKey + (kTabKeys - 1) * kTabGap + 2.0f * kTabPad;
-    g.tab = { cx - tw * 0.5f, g.head.y + kHeadH + 10.0f, tw, kTabKey + 2.0f * kTabPad };
+    float const bx = bubbleLeft ? g.head.right() + kBubbleHeadInset - bubbleW : g.head.x - kBubbleHeadInset;
+    g.bubble = { bx, g.head.y - kBubbleTail - bh - 6.0f, bubbleW, bh };
+    if (withTab) {
+        float const tw = kTabKeys * kTabKey + (kTabKeys - 1) * kTabGap + 2.0f * kTabPad;
+        g.tab = { cx - tw * 0.5f, g.head.y + kHeadH + 10.0f, tw, kTabKey + 2.0f * kTabPad };
+    }
     return g;
+}
+
+// `anchor`: the selection the artist asked about (canvas px); `bubbleW`: the bubble's measured width; `lines`: its lines of text.
+inline AfterAnswerGeo afterAnswerGeometry(TalkRect anchor, float bubbleW, std::size_t lines, bool withTab = true, bool bubbleLeft = false)
+{
+    return afterAnswerGeometryAt(anchor.x + anchor.w + kHeadGap, anchor.y + std::max(0.0f, (anchor.h - kHeadH) * 0.5f), bubbleW, lines, withTab,
+        bubbleLeft);
+}
+
+// Everything the view draws: the bubble with its tail, the head with its antenna and the block under it, the tab; padded by kFootprintPad.
+inline TalkRect afterAnswerFootprint(AfterAnswerGeo const& g)
+{
+    float x0 = std::min(g.bubble.x, g.head.x), x1 = std::max(g.bubble.right(), g.head.right());
+    float const y0 = std::min(g.bubble.y, g.head.y - 12.0f);
+    float y1 = g.head.bottom() + 3.0f;
+    if (g.tab.w > 0.0f && g.tab.h > 0.0f) {
+        x0 = std::min(x0, g.tab.x);
+        x1 = std::max(x1, g.tab.right());
+        y1 = std::max(y1, g.tab.bottom());
+    }
+    return { x0 - kFootprintPad, y0 - kFootprintPad, x1 - x0 + 2.0f * kFootprintPad, y1 - y0 + 2.0f * kFootprintPad };
+}
+
+namespace talkline_detail {
+
+inline AfterAnswerGeo moved(AfterAnswerGeo g, float dx, float dy)
+{
+    for (auto* r : { &g.head, &g.bubble, &g.tab }) {
+        r->x += dx;
+        r->y += dy;
+    }
+    return g;
+}
+
+inline TalkRect unite(TalkRect a, TalkRect b)
+{
+    float const x0 = std::min(a.x, b.x), y0 = std::min(a.y, b.y);
+    return { x0, y0, std::max(a.right(), b.right()) - x0, std::max(a.bottom(), b.bottom()) - y0 };
+}
+
+} // namespace talkline_detail
+
+// Where his view goes (2026-12-03, owner live: it lay on top of two canvas tags). `subject`: the boxes she asked about (and the marks'
+// words beside them); `overlays`: every rectangle the AI drew on the canvas (tags, regions, ghosts, notes); `boxes`: her objects. The
+// overlays that touch the subject (a tag stands 14 px from its boxes, stacked ones touch each other) are its cluster, and the view stands
+// beside the WHOLE cluster, never on any rectangle: right of it, else below, else left; when none of those is free, stepping right past
+// whatever is in the way, and at last right of everything (the edge). The last one cannot meet anything, so the answer never covers.
+inline AfterAnswerGeo placeAfterAnswer(TalkRect subject, std::vector<TalkRect> const& overlays, std::vector<TalkRect> const& boxes, float bubbleW,
+    std::size_t lines, bool withTab)
+{
+    using talkline_detail::moved;
+    using talkline_detail::unite;
+    TalkRect cluster = subject;
+    std::vector<bool> taken(overlays.size(), false);
+    for (bool grew = true; grew;) {
+        grew = false;
+        TalkRect const reach { cluster.x - kClusterReach, cluster.y - kClusterReach, cluster.w + 2.0f * kClusterReach, cluster.h + 2.0f * kClusterReach };
+        for (std::size_t i = 0; i < overlays.size(); ++i)
+            if (!taken[i] && reach.intersects(overlays[i])) {
+                cluster = unite(cluster, overlays[i]);
+                taken[i] = true;
+                grew = true;
+            }
+    }
+    std::vector<TalkRect> obstacles(overlays);
+    obstacles.insert(obstacles.end(), boxes.begin(), boxes.end());
+    obstacles.push_back(subject);
+    auto const blocker = [&obstacles](AfterAnswerGeo const& g, TalkRect& out) {
+        auto const fp = afterAnswerFootprint(g);
+        bool hit = false;
+        for (auto const& o : obstacles)
+            if (fp.intersects(o)) {
+                out = hit ? unite(out, o) : o;
+                hit = true;
+            }
+        return hit;
+    };
+    auto const finish = [](AfterAnswerGeo g, AnswerSide side) {
+        g.side = side;
+        return g;
+    };
+    TalkRect scratch;
+
+    // right of the whole cluster: the head's usual place from the cluster's right edge, the padded footprint kPlaceGap clear of it
+    TalkRect const reachRight { subject.x, subject.y, cluster.right() - subject.x, subject.h };
+    auto right = afterAnswerGeometry(reachRight, bubbleW, lines, withTab, false);
+    right = moved(right, std::max(0.0f, cluster.right() + kPlaceGap - afterAnswerFootprint(right).x), 0.0f);
+    if (!blocker(right, scratch)) return finish(right, AnswerSide::Right);
+
+    // below the cluster, its left edge under the subject's
+    {
+        auto g = afterAnswerGeometryAt(subject.x + kBubbleHeadInset, 0.0f, bubbleW, lines, withTab, false);
+        auto const fp = afterAnswerFootprint(g);
+        g = moved(g, 0.0f, cluster.bottom() + kPlaceGap - fp.y);
+        if (!blocker(g, scratch)) return finish(g, AnswerSide::Below);
+    }
+
+    // left of the cluster, the bubble running left of the head, level with the subject
+    {
+        auto g = afterAnswerGeometryAt(cluster.x - kHeadGap - kHeadW, subject.y + std::max(0.0f, (subject.h - kHeadH) * 0.5f), bubbleW, lines, withTab, true);
+        auto const fp = afterAnswerFootprint(g);
+        g = moved(g, std::min(0.0f, cluster.x - kPlaceGap - fp.right()), 0.0f);
+        if (!blocker(g, scratch)) return finish(g, AnswerSide::Left);
+    }
+
+    // past what is in the way, to the right (a few steps), then right of everything there is
+    auto stepped = right;
+    for (int tries = 0; tries < 8; ++tries) {
+        TalkRect in;
+        if (!blocker(stepped, in)) return finish(stepped, AnswerSide::Edge);
+        stepped = moved(stepped, in.right() + 2.0f - afterAnswerFootprint(stepped).x, 0.0f);
+    }
+    float edge = cluster.right();
+    for (auto const& o : obstacles)
+        edge = std::max(edge, o.right());
+    return finish(moved(right, std::max(0.0f, edge + 2.0f - afterAnswerFootprint(right).x), 0.0f), AnswerSide::Edge);
 }
 
 enum class AnswerKey { None, Keep, No, Another, Words };
@@ -411,6 +655,7 @@ inline TalkRect answerKeyRect(TalkRect tab, int index)
 
 inline AnswerKey answerKeyAt(TalkRect tab, float px, float py)
 {
+    if (tab.w <= 0.0f || tab.h <= 0.0f) return AnswerKey::None; // no tab drawn (a pure explanation): nothing is a key
     for (int i = 0; i < kTabKeys; ++i)
         if (answerKeyRect(tab, i).contains(px, py)) return static_cast<AnswerKey>(i + 1);
     return AnswerKey::None;

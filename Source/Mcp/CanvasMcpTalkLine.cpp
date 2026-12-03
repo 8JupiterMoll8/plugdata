@@ -35,7 +35,6 @@ constexpr mcp::AiRgba kMuted { 0x71, 0x6B, 0x5E, 255 };   // text-grade muted
 constexpr mcp::AiRgba kPaleBlue { 0xB3, 0xBE, 0xD5, 255 };
 constexpr char const* kBold = "Inter-Bold";
 constexpr char const* kSemi = "Inter-SemiBold";
-constexpr float kBubbleTextPx = 11.5f;
 
 // His last sentence is one for the whole app (the bridge's chat reaches every canvas layer, and a tab opened later must show it too).
 // Message thread only.
@@ -238,6 +237,7 @@ void CanvasMcpLayer::onTalkChat(juce::String const& role, juce::String const& te
     if (work.kind != mcp::TalkWorkKind::None || work.hasDb) {
         mcpAfter.work = work;
         mcpAfter.provenMs = now;
+        mcpAfter.provenLine = line; // an explanation's bubble says this line's first words (the word was sent with it)
     }
     refreshAfterAnswer();
     repaintCanvasView();
@@ -304,19 +304,138 @@ void CanvasMcpLayer::refreshAfterAnswer()
             }
         }
     }
-    mcpAfter.rows = mcp::answerRows(mcpAfter.marks, mcpAfter.work, mcpAfter.provenMs > 0 ? mcpAfter.provenMs : INT64_MIN);
+    mcpAfter.rows = mcp::answerRows(mcpAfter.marks, mcpAfter.work, mcpAfter.provenMs > 0 ? mcpAfter.provenMs : INT64_MIN, mcpAfter.provenLine.toStdString());
     if (mcpAfter.rows.empty() && mcpAfter.sentence.isNotEmpty())
         mcpAfter.rows.push_back({ mcpAfter.sentence.toStdString(), false });
-    mcpAfter.rowText.clear();
+    mcpAfter.keys = mcp::answerKeysShown(mcpAfter.work, mcpAfter.marks.size());
+    // The bubble reads at 13.5 px: a row wraps at words (never a word cut) to at most two lines; the tick sits on a row's first line.
+    mcpAfter.lines.clear();
     float widest = 0.0f;
     bool anyTick = false;
+    auto const measure = [](std::string const& s) { return textWidthOf(kBold, mcp::kBubbleTextPx, juce::String::fromUTF8(s.c_str())); };
     for (auto const& r : mcpAfter.rows) {
-        auto const s = fitTo(kBold, kBubbleTextPx, juce::String::fromUTF8(r.text.c_str()), 300.0f);
-        widest = std::max(widest, textWidthOf(kBold, kBubbleTextPx, s));
+        auto const wrapped = mcp::wrapWords(r.text, mcp::kBubbleTextMaxW, mcp::kBubbleLinesPerRow, measure);
+        for (std::size_t k = 0; k < wrapped.size(); ++k) {
+            widest = std::max(widest, measure(wrapped[k]));
+            mcpAfter.lines.push_back({ juce::String::fromUTF8(wrapped[k].c_str()), r.tick && k == 0 });
+        }
         anyTick = anyTick || r.tick;
-        mcpAfter.rowText.push_back(s);
     }
-    mcpAfter.bubbleW = widest + 24.0f + (anyTick ? 26.0f : 0.0f);
+    mcpAfter.bubbleW = std::max(96.0f, widest + 2.0f * mcp::kBubblePadX + (anyTick ? mcp::kBubbleTickRoom : 0.0f));
+    mcpAfter.placedFor = {}; // the view's size changed: its place is found again at the next paint
+}
+
+// What his view must stand beside. Canvas component coordinates, the same space the tags, the washes and the boxes are drawn in.
+void CanvasMcpLayer::collectAnswerScene(std::vector<mcp::TalkRect>& overlays, std::vector<mcp::TalkRect>& boxes) const
+{
+    for (auto* ob : canvas.objects) {
+        if (!ob)
+            continue;
+        auto const b = ob->getBounds().reduced(Object::margin);
+        boxes.push_back({ static_cast<float>(b.getX()), static_cast<float>(b.getY()), static_cast<float>(b.getWidth()), static_cast<float>(b.getHeight()) });
+    }
+    if (!canvas.pd)
+        return;
+    auto& session = canvas.pd->getMcp()->session;
+    float const ox = static_cast<float>(canvas.canvasOrigin.x), oy = static_cast<float>(canvas.canvasOrigin.y);
+    auto const add = [&overlays](float x, float y, float w, float h) {
+        if (w > 0.0f && h > 0.0f)
+            overlays.push_back({ x, y, w, h });
+    };
+    bool const showTags = shouldShowAIAnnotations(), showRegions = shouldShowAIRegions(), showGhosts = shouldShowAIGhosts();
+    AnnotationScene scene;
+    if ((showTags && !session.getMcpAnnotations(overlayKey()).empty()) || showRegions)
+        scene = buildAnnotationScene(); // her boxes and the regions' name bands (a band has no owner)
+
+    if (showTags) { // the tags exactly where they are drawn and clicked (the one frame function)
+        auto const anns = session.getMcpAnnotations(overlayKey());
+        for (std::size_t i = 0; i < anns.size(); ++i) {
+            if (anns[i].text.isEmpty())
+                continue;
+            auto const tag = getAnnotationFrame(i, scene).tag;
+            if (!tag.isEmpty())
+                add(tag.getX(), tag.getY(), tag.getWidth(), tag.getHeight());
+        }
+    }
+    if (showRegions) { // the wash of each region (its boxes' union, padded: the same rectangles as the paint) and every name band
+        auto const regions = session.getMcpRegions(overlayKey());
+        std::vector<mcp::ApprovalRect> members;
+        for (auto const& r : regions) {
+            if (r.targetIds.size() == 0) {
+                add(ox + r.x, oy + r.y, r.w, r.h);
+                continue;
+            }
+            juce::Rectangle<int> bounds;
+            bool any = false;
+            for (int pass = 0; pass < 2 && !any; ++pass) // comments are left out of the bounds, unless the region is nothing but comments
+                for (auto const& tid : r.targetIds) {
+                    auto* obj = findObjectByStableId(tid);
+                    if (!obj || (pass == 0 && obj->getType(false) == "comment"))
+                        continue;
+                    bounds = any ? bounds.getUnion(obj->getObjectBounds()) : obj->getObjectBounds();
+                    any = true;
+                }
+            if (any)
+                members.push_back({ bounds.getX(), bounds.getY(), bounds.getWidth(), bounds.getHeight() });
+        }
+        for (auto const& rc : mcp::aiRegionRects(members))
+            add(ox + static_cast<float>(rc.x), oy + static_cast<float>(rc.y), static_cast<float>(rc.w), static_cast<float>(rc.h));
+        for (std::size_t k = 0; k < scene.owners.size(); ++k)
+            if (!scene.owners[k])
+                add(ox + scene.obstacles[k].x, oy + scene.obstacles[k].y, scene.obstacles[k].w, scene.obstacles[k].h);
+    }
+    if (showGhosts) { // a ghost box, or the box around a ghost wire
+        for (auto const& g : session.getMcpGhosts(overlayKey())) {
+            if (g.kind == 0) {
+                add(ox + g.x, oy + g.y, g.w > 0 ? g.w : 120.0f, g.h > 0 ? g.h : 22.0f);
+            } else {
+                float const x0 = std::min(g.x1, g.x2) - 4.0f, y0 = std::min(g.y1, g.y2) - 4.0f;
+                add(ox + x0, oy + y0, std::abs(g.x2 - g.x1) + 8.0f, std::abs(g.y2 - g.y1) + 8.0f);
+            }
+        }
+    }
+}
+
+// The hash of everything collectAnswerScene reads, without building a rectangle: when it changes the view stands somewhere else.
+std::uint64_t CanvasMcpLayer::answerSceneSignature() const
+{
+    auto h = mcp::aiHashSeed;
+    for (auto* ob : canvas.objects) {
+        if (!ob)
+            continue;
+        auto const b = ob->getBounds();
+        h = mcp::aiHashMix(h, b.getX());
+        h = mcp::aiHashMix(h, b.getY());
+        h = mcp::aiHashMix(h, b.getWidth());
+        h = mcp::aiHashMix(h, b.getHeight());
+    }
+    h = mcp::aiHashMix(h, canvas.canvasOrigin.x);
+    h = mcp::aiHashMix(h, canvas.canvasOrigin.y);
+    if (!canvas.pd)
+        return h;
+    auto& session = canvas.pd->getMcp()->session;
+    h = mcp::aiHashMix(h, (shouldShowAIAnnotations() ? 1 : 0) | (shouldShowAIRegions() ? 2 : 0) | (shouldShowAIGhosts() ? 4 : 0));
+    for (auto const& a : session.getMcpAnnotations(overlayKey())) {
+        h = mcp::aiHashMix(h, a.x);
+        h = mcp::aiHashMix(h, a.y);
+        h = mcp::aiHashMix(h, a.text.length());
+        h = mcp::aiHashMix(h, a.targetId.hashCode());
+        h = mcp::aiHashMix(h, a.targetIds.size());
+    }
+    for (auto const& r : session.getMcpRegions(overlayKey())) {
+        h = mcp::aiHashMix(h, r.x);
+        h = mcp::aiHashMix(h, r.y);
+        h = mcp::aiHashMix(h, r.w);
+        h = mcp::aiHashMix(h, r.h);
+        h = mcp::aiHashMix(h, r.title.length());
+        h = mcp::aiHashMix(h, r.targetIds.size());
+    }
+    for (auto const& g : session.getMcpGhosts(overlayKey())) {
+        h = mcp::aiHashMix(h, g.kind);
+        for (float const v : { g.x, g.y, g.w, g.h, g.x1, g.y1, g.x2, g.y2 })
+            h = mcp::aiHashMix(h, v);
+    }
+    return h;
 }
 
 bool CanvasMcpLayer::isPointOverAfterAnswer(juce::Point<int> canvasPt) const
@@ -333,8 +452,10 @@ bool CanvasMcpLayer::handleAfterAnswerClick(juce::Point<int> canvasPt)
         return false;
     auto const p = canvasPt.toFloat();
     auto const key = mcp::answerKeyAt(mcpAfter.geo.tab, p.x, p.y);
-    if (key == mcp::AnswerKey::None)
+    if (key == mcp::AnswerKey::None) {
+        if (!mcpAfter.keys) closeAfterAnswer(); // a pure explanation has no keys: a click on his head or bubble is how it goes away
         return true; // the head and the bubble swallow the click (no box under them)
+    }
 
     // What she asked about, as it is NOW: the prompt's boxes that still exist plus the boxes he changed (a retype recreates a box; the
     // mark follows it). Nothing left = nothing is sent and her selection stays as it is.
@@ -586,7 +707,7 @@ void CanvasMcpLayer::paintAfterAnswer(NVGcontext* nvg)
         return bail();
     if (mcp::answerNowMs() - mcpAfter.sentMs > mcp::kAnswerWaitMs) // an old view that nobody answered: gone (no timer: the next paint)
         return bail();
-    if (mcpAfter.rows.empty() || mcpAfter.rowText.size() != mcpAfter.rows.size())
+    if (mcpAfter.lines.empty())
         return bail();
 
     // the anchor: the selection she asked about plus the boxes he marked (resolved once, in refreshAfterAnswer: no scan here)
@@ -653,30 +774,23 @@ void CanvasMcpLayer::paintAfterAnswer(NVGcontext* nvg)
         }
     }
 
-    auto const& rows = mcpAfter.rows;
-    // his head goes right of the boxes AND of the marks' words, and never over a box: the boxes are scanned only when the anchor moved
+    auto const& lines = mcpAfter.lines;
+    // his view stands BESIDE the boxes she asked about, the marks' words, the AI's tags, regions, ghosts and every box (never over one:
+    // mcp::placeAfterAnswer). The place is found again only when the subject or the scene changed (the boxes are not scanned per frame).
     auto const reach = drawn.isEmpty() ? anchor : anchor.getUnion(drawn.withY(anchor.getY()).withHeight(anchor.getHeight()));
-    auto geoAt = [&](float dx) {
-        return mcp::afterAnswerGeometry({ static_cast<float>(reach.getX()), static_cast<float>(reach.getY()),
-                                            static_cast<float>(reach.getWidth()) + dx, static_cast<float>(reach.getHeight()) },
-            mcpAfter.bubbleW, rows.size());
-    };
-    if (reach != mcpAfter.placedFor) {
+    auto const sig = answerSceneSignature();
+    if (reach != mcpAfter.placedFor || sig != mcpAfter.placedSig) {
+        if (!mcpAfter.drawn.isEmpty() && !mcpAfter.placedFor.isEmpty()) // the old place is left: the area it drew is painted again once this render is over
+            repaintAfterRender(mcpAfter.drawn.expanded(8));
         mcpAfter.placedFor = reach;
-        mcpAfter.placedDx = 0.0f;
-        for (int tries = 0; tries < 8; ++tries) {
-            auto const g = geoAt(mcpAfter.placedDx);
-            auto const group = toInt(g.bubble).getUnion(toInt(g.head)).getUnion(toInt(g.tab)).expanded(6);
-            int right = -1;
-            for (auto* ob : canvas.objects)
-                if (ob && ob->getBounds().reduced(Object::margin).intersects(group))
-                    right = std::max(right, ob->getBounds().reduced(Object::margin).getRight());
-            if (right < 0)
-                break;
-            mcpAfter.placedDx += static_cast<float>(right - group.getX()) + 12.0f; // step right past the box it would cover
-        }
+        mcpAfter.placedSig = sig;
+        std::vector<mcp::TalkRect> overlays, boxes;
+        collectAnswerScene(overlays, boxes);
+        mcpAfter.placed = mcp::placeAfterAnswer({ static_cast<float>(reach.getX()), static_cast<float>(reach.getY()), static_cast<float>(reach.getWidth()),
+                                                    static_cast<float>(reach.getHeight()) },
+            overlays, boxes, mcpAfter.bubbleW, lines.size(), mcpAfter.keys);
     }
-    auto const geo = geoAt(mcpAfter.placedDx);
+    auto const geo = mcpAfter.placed;
     mcpAfter.geo = geo;
 
     // bubble: BLUE, r10, the tail pointing down at his antenna
@@ -690,26 +804,30 @@ void CanvasMcpLayer::paintAfterAnswer(NVGcontext* nvg)
     nanovg::nvgClosePath(nvg);
     nanovg::nvgFillColor(nvg, mcpai::colour(mcp::aiBlue));
     nanovg::nvgFill(nvg);
-    for (std::size_t i = 0; i < rows.size(); ++i) {
+    for (std::size_t i = 0; i < lines.size(); ++i) {
         float const ry = bb.y + mcp::kBubblePadY + (static_cast<float>(i) + 0.5f) * mcp::kBubbleRowH;
-        text(nvg, kBold, kBubbleTextPx, bb.x + 12.0f, ry + 0.5f, mcpAfter.rowText[i], mcpai::colour(kField));
-        if (rows[i].tick)
+        text(nvg, kBold, mcp::kBubbleTextPx, bb.x + mcp::kBubblePadX, ry + 0.5f, lines[i].text, mcpai::colour(kField));
+        if (lines[i].tick)
             drawTick(nvg, bb.x + bb.w - 16.0f, ry);
     }
 
     drawHead(nvg, geo.head);
 
-    // the yellow tab: keep / no / another / words
+    // the yellow tab: keep / no / another / words (only where there is something to keep: not after a pure explanation)
     auto const& tb = geo.tab;
-    roundRect(nvg, tb.x, tb.y, tb.w, tb.h, 3.0f, mcp::aiYellow, mcp::aiInk, 2.0f);
-    for (int i = 0; i < mcp::kTabKeys; ++i) {
-        auto const kr = mcp::answerKeyRect(tb, i);
-        roundRect(nvg, kr.x, kr.y + 2.0f, kr.w, kr.h - 2.0f, 2.0f, mcp::aiInk, mcp::aiInk, 0.0f);
-        roundRect(nvg, kr.x, kr.y, kr.w, kr.h - 2.0f, 2.0f, kField, mcp::aiInk, 1.5f);
-        drawKeyGlyph(nvg, static_cast<mcp::AnswerKey>(i + 1), kr.x + kr.w * 0.5f, kr.y + (kr.h - 2.0f) * 0.5f);
+    if (mcpAfter.keys && tb.w > 0.0f) {
+        roundRect(nvg, tb.x, tb.y, tb.w, tb.h, 3.0f, mcp::aiYellow, mcp::aiInk, 2.0f);
+        for (int i = 0; i < mcp::kTabKeys; ++i) {
+            auto const kr = mcp::answerKeyRect(tb, i);
+            roundRect(nvg, kr.x, kr.y + 2.0f, kr.w, kr.h - 2.0f, 2.0f, mcp::aiInk, mcp::aiInk, 0.0f);
+            roundRect(nvg, kr.x, kr.y, kr.w, kr.h - 2.0f, 2.0f, kField, mcp::aiInk, 1.5f);
+            drawKeyGlyph(nvg, static_cast<mcp::AnswerKey>(i + 1), kr.x + kr.w * 0.5f, kr.y + (kr.h - 2.0f) * 0.5f);
+        }
     }
 
-    drawn = drawn.getUnion(toInt(bb).expanded(2, 12)).getUnion(toInt(geo.head).expanded(4, 16)).getUnion(toInt(tb).expanded(4));
+    drawn = drawn.getUnion(toInt(bb).expanded(2, 12)).getUnion(toInt(geo.head).expanded(4, 16));
+    if (tb.w > 0.0f)
+        drawn = drawn.getUnion(toInt(tb).expanded(4));
     mcpAfter.drawn = drawn;
 }
 
