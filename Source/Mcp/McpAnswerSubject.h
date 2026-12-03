@@ -23,6 +23,8 @@
 #include <string>
 #include <string_view>
 
+#include <cstddef>
+
 namespace mcp {
 
 enum class AnswerSubject { Boxes, WidgetTalkLine, AnswerWidget };
@@ -73,10 +75,12 @@ struct AfterAnswerParts {
 };
 
 // What the view draws. `keysWanted`: mcp::answerKeysShown for boxes (false for a pure explanation).
-inline AfterAnswerParts afterAnswerParts(AnswerSubject s, bool keysWanted)
+// `boxesChanged`: boxes the AI changed this turn (AnswerMarks). Review 2026-12-04: a widget answer that ALSO turned boxes keeps the bubble and the keys,
+// so the change is announced and has its one-click no.
+inline AfterAnswerParts afterAnswerParts(AnswerSubject s, bool keysWanted, std::size_t boxesChanged = 0)
 {
     AfterAnswerParts p;
-    if (answerIsQuiet(s)) {
+    if (answerIsQuiet(s) && boxesChanged == 0) {
         p.bubble = false;
         p.keys = false;
         p.looksAtSubject = true;

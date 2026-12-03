@@ -383,7 +383,7 @@ void MCPBridge::pdAiAnnotate(const juce::String& action, const juce::OSCMessage&
                     // that and the AI did not change it (AnswerMarks since this moment), she did
                     // An atom box (a number box) shows its VALUE as its text: the AI's own set would read as her edit, so it is never watched.
                     auto* const watched = pd::Interface::checkObject(g);
-                    if (wantWatch && watched && watched->te_type != T_ATOM) {
+                    if (wantWatch && watched && watched->te_type != T_ATOM && watched->te_type != T_MESSAGE) { // review 2026-12-04: a message box's text changes by `set` without her hand
                         a.watch = true;
                         a.watchMs = mcp::answerNowMs();
                     }

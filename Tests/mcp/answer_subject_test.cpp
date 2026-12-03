@@ -52,6 +52,13 @@ void plainBoxesKeepTodaysView()
 {
     AnswerSubjectFacts f; // nothing about a widget
     CHECK(answerSubjectOf(f) == AnswerSubject::Boxes);
+    // a widget answer that ALSO changed boxes keeps the bubble and the keys (review 2026-12-04)
+    {
+        auto const both = afterAnswerParts(AnswerSubject::WidgetTalkLine, true, 1);
+        CHECK(both.bubble && both.keys);
+        auto const onlyWidget = afterAnswerParts(AnswerSubject::WidgetTalkLine, true, 0);
+        CHECK(!onlyWidget.bubble && !onlyWidget.keys);
+    }
     auto const keys = afterAnswerParts(AnswerSubject::Boxes, true);
     CHECK(keys.head && keys.bubble && keys.keys);
     auto const explain = afterAnswerParts(AnswerSubject::Boxes, false); // a pure explanation: no keys (mcp::answerKeysShown said so)

@@ -798,7 +798,7 @@ void CanvasMcpLayer::paintAfterAnswer(NVGcontext* nvg)
     auto const reach = drawn.isEmpty() ? anchor : anchor.getUnion(drawn.withY(anchor.getY()).withHeight(anchor.getHeight()));
     auto const sig = answerSceneSignature();
     // Night 2026-12-03: a widget that speaks on its own (talk line, ai.answer) is the subject: no bubble, no keys, the head only, looking at it
-    auto const parts = mcp::afterAnswerParts(afterAnswerSubject(), mcpAfter.keys);
+    auto const parts = mcp::afterAnswerParts(afterAnswerSubject(), mcpAfter.keys, mcpAfter.marks.size());
     bool const quiet = !parts.bubble;
     mcpAfter.quiet = quiet;
     if (reach != mcpAfter.placedFor || sig != mcpAfter.placedSig || quiet != mcpAfter.placedQuiet) {
