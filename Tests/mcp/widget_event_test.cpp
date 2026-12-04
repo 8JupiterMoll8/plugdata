@@ -3,7 +3,7 @@
 //   ai-event <widget> <rev> <paddr> use|no|back      (a Lua widget: pd.send("ai-event", "list", { word, rev, addr, kind }))
 // The bridge's receiver (MCPBridgeWidgetEvent.h) hands the parsed parts to mcp::WidgetEventQueue::offer under the Pd lock, and the
 // message-thread pump pops them as `/pd/widget_ask <use|no|back> <canvas> <widget> <rev>`. The same pattern as the ask queue:
-//  - fixed words and numbers only: widget ai.<word>, rev a whole number 0..9999999, the address `p` + 1..16 lower-case hex digits (compared
+//  - fixed words and numbers only: widget ai.<word> or nature.<word> (the nature widgets answer a proposal on the same bus), rev a whole number 0..9999999, the address `p` + 1..16 lower-case hex digits (compared
 //    as text, never read as a pointer), the word use, no or back; anything else is malformed and counted, never queued;
 //  - rate: at most one event per widget, instance (address) and word per kWidgetEventMinGapMs; a refused one is counted and does not
 //    restart the clock; two instances of one widget have two budgets;
@@ -94,6 +94,41 @@ void malformedIsRefusedAndCounted()
     auto const c = q.takeCounts();
     CHECK(c.malformed == 11 && c.rateLimited == 0 && c.full == 0); // the unknown words and the bad addresses count with the malformed
     CHECK(q.takeCounts().malformed == 0);                          // taken = reset
+}
+
+// nature.<word> (reference widgets, nature.ball): the artist's use / no / another / back on a nature widget is an event like an ai.* widget's
+// (her marks on the ball's line); the same bounds, the same per-key gap, the same address shape. A bad nature name is malformed.
+void aNatureWidgetIsAnEvent()
+{
+    WidgetEventQueue q;
+    WidgetEvent e;
+    for (char const* word : { "use", "no", "another", "back" })
+        CHECK(q.offer("nature.ball", 7, "p55d0c8a3b2a0", word, 1000) == WidgetEventOutcome::Queued); // four words = four keys
+    CHECK(q.pop(e) && e.kind == WidgetEventKind::Use && std::strcmp(e.widget, "nature.ball") == 0 && e.rev == 7 && std::strcmp(e.addr, "p55d0c8a3b2a0") == 0);
+    CHECK(q.pop(e) && e.kind == WidgetEventKind::No && std::strcmp(e.widget, "nature.ball") == 0);
+    CHECK(q.pop(e) && e.kind == WidgetEventKind::Another && std::strcmp(e.widget, "nature.ball") == 0);
+    CHECK(q.pop(e) && e.kind == WidgetEventKind::Back && std::strcmp(e.widget, "nature.ball") == 0);
+    CHECK(!q.pop(e));
+    // the same refusals as for an ai.* widget
+    WidgetEventQueue bad;
+    for (char const* name : { "nature.", "nature", "nature.Ball", "nature.1x", "nature.ball-in", "nature.a.b", "Nature.ball", "naturee.ball", "nature.ball:gfx", "" })
+        CHECK(bad.offer(name, 1, "p1", "use", 0) == WidgetEventOutcome::Malformed);
+    CHECK(bad.offer("nature.ball", -1, "p1", "use", 0) == WidgetEventOutcome::Malformed);
+    CHECK(bad.offer("nature.ball", 1, nullptr, "use", 0) == WidgetEventOutcome::BadAddress);
+    CHECK(bad.offer("nature.ball", 1, "p1", "keep", 0) == WidgetEventOutcome::UnknownWord);
+    std::string const longName = "nature." + std::string(80, 'x');
+    CHECK(bad.offer(longName.c_str(), 1, "p1", "use", 0) == WidgetEventOutcome::Malformed);
+    CHECK(!bad.pop(e));
+    CHECK(bad.takeCounts().malformed == 14);
+    // the per-key gap: the same word of the same instance at once is limited, another instance or word is not; an ai widget keeps its own budget
+    WidgetEventQueue r;
+    int64_t const gap = mcp::kWidgetEventMinGapMs;
+    CHECK(r.offer("nature.ball", 1, "p1", "use", 20000) == WidgetEventOutcome::Queued);
+    CHECK(r.offer("nature.ball", 2, "p1", "use", 20000 + gap - 1) == WidgetEventOutcome::RateLimited);
+    CHECK(r.offer("nature.ball", 2, "p2", "use", 20000 + gap - 1) == WidgetEventOutcome::Queued);
+    CHECK(r.offer("nature.ball", 2, "p1", "no", 20000 + gap - 1) == WidgetEventOutcome::Queued);
+    CHECK(r.offer("ai.ball", 2, "p1", "use", 20000 + gap - 1) == WidgetEventOutcome::Queued);
+    CHECK(r.offer("nature.ball", 3, "p1", "use", 20000 + gap) == WidgetEventOutcome::Queued);
 }
 
 void anUnknownWordIsRefused()
@@ -340,6 +375,7 @@ int main()
 {
     queuedAndPopped();
     malformedIsRefusedAndCounted();
+    aNatureWidgetIsAnEvent();
     anUnknownWordIsRefused();
     aBadAddressTextIsRefused();
     rateLimit();

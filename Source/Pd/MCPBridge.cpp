@@ -303,7 +303,7 @@ void MCPBridge::pumpWidgetAsks()
         mcp::WidgetEventLogCounts said;
         if (widgetAsk->eventLog.take(widgetAsk->events.takeCounts(), mcpAskNowMs(), said) && processor) {
             juce::StringArray parts;
-            if (said.malformed) parts.add(juce::String(said.malformed) + " without a widget name (ai.<word>), a whole-number rev, an address (p<hex>) and use, no, back or another");
+            if (said.malformed) parts.add(juce::String(said.malformed) + " without a widget name (ai.<word> or nature.<word>), a whole-number rev, an address (p<hex>) and use, no, back or another");
             if (said.full) parts.add(juce::String(said.full) + " while the event queue was full");
             auto const line = "ai-event: not sent to the AI (counted since the last such line, one line per "
                 + juce::String(static_cast<int>(mcp::kWidgetEventLogGapMs / 1000)) + " s at most): " + parts.joinIntoString("; ");
@@ -347,7 +347,7 @@ void MCPBridge::pumpWidgetAsks()
     if (processor && (c.malformed || c.rateLimited || c.full)) {
         juce::StringArray parts;
         if (c.rateLimited) parts.add(juce::String(c.rateLimited) + " within 2 s of the same widget's last ask");
-        if (c.malformed) parts.add(juce::String(c.malformed) + " without a widget name (ai.<word>) and a whole-number rev (a focus also needs the widget object's address)");
+        if (c.malformed) parts.add(juce::String(c.malformed) + " without a widget name (ai.<word> or nature.<word>) and a whole-number rev (a focus also needs the widget object's address)");
         if (c.full) parts.add(juce::String(c.full) + " while the ask queue was full");
         // A Pd console line (post), not logMessage: the artist sees it and the AI's console history has it too.
         auto const line = "ai-ask: not sent to the AI: " + parts.joinIntoString("; ");

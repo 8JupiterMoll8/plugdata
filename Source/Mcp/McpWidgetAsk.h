@@ -22,7 +22,11 @@
 // thread too), always under the Pd lock: offer never locks, never allocates and never calls JUCE; one offer runs at a
 // time (the Pd lock). The bridge's message-thread pump pops the events and sends /pd/widget_ask.
 //
-// Bounds: widget names ai.<lowercase word> (kWidgetAskNameLen), rev a whole number 0..9999999. No free text travels
+// nature.<word> widgets (nature.ball ...) talk on the same bus: hello, ask, focus and her marks (McpWidgetEvent.h) pass for them like for an ai.* one
+// (widgetNatureNameOk); only the names DERIVED from an ai.* word (ai-<word>-in, ai-<word>-state, McpWidgetState.h, widget_call) stay ai.*-only: a
+// nature widget's door is the family's shared `nature-in` (McpWidgetFocus.h widgetTellMessage).
+//
+// Bounds: widget names ai.<lowercase word> or nature.<lowercase word> (kWidgetAskNameLen), rev a whole number 0..9999999. No free text travels
 // (review M4: a patch-side text channel into the AI's prompt): anything after the rev is dropped by the receiver, except the address of an ask,
 // which the receiver keeps only in the shape widgetCallAddrOk accepts (`p` + 1..16 lower-case hex digits) and the queue bounds. At
 // most one ask per widget per kWidgetAskMinGapMs (a hello has its own budget); a fixed queue of kWidgetAskQueueSlots
@@ -41,7 +45,7 @@
 
 namespace mcp {
 
-constexpr int kWidgetAskNameLen = 32;   // ai.<word>, the terminating NUL not counted
+constexpr int kWidgetAskNameLen = 32;   // ai.<word> or nature.<word>, the terminating NUL not counted
 constexpr int kWidgetAskQueueSlots = 32; // a hello burst at load: every fixed widget and every named looper of the widget history (McpWidgetState.h) fit
 constexpr int kWidgetAskRateSlots = 16;
 constexpr std::int64_t kWidgetAskMinGapMs = 2000;
@@ -82,6 +86,29 @@ inline bool widgetAskNameOk(char const* name)
         if (!ok) return false;
     }
     return true;
+}
+
+// nature.<word> (the nature widgets, nature.ball ...): the same shape as ai.<word> with the family prefix `nature.`. It accepts a widget on the ask / event
+// bus only: widgetAskNameOk, widgetAskInName and McpWidgetState.h still take ai.<word> alone, so nothing that derives an ai-<word>-in or ai-<word>-state
+// name can be fed a nature name.
+inline bool widgetNatureNameOk(char const* name)
+{
+    if (!name || std::strncmp(name, "nature.", 7) != 0) return false;
+    std::size_t const len = std::strlen(name);
+    if (len < 8 || len > static_cast<std::size_t>(kWidgetAskNameLen)) return false;
+    if (name[7] < 'a' || name[7] > 'z') return false;
+    for (std::size_t i = 8; i < len; ++i) {
+        char const c = name[i];
+        bool const ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+// A widget the ask / event bus talks about: ai.<word> or nature.<word>.
+inline bool widgetBusNameOk(char const* name)
+{
+    return widgetAskNameOk(name) || widgetNatureNameOk(name);
 }
 
 inline bool widgetAskRevOk(double rev)
@@ -137,7 +164,7 @@ public:
         PillDock const* dock = nullptr)
     {
         bool const wantsRev = kind == WidgetAskKind::Ask || kind == WidgetAskKind::Focus;
-        if (!widgetAskNameOk(widget) || (wantsRev && !widgetAskRevOk(rev)) || (kind == WidgetAskKind::Focus && ptr == 0)) {
+        if (!widgetBusNameOk(widget) || (wantsRev && !widgetAskRevOk(rev)) || (kind == WidgetAskKind::Focus && ptr == 0)) {
             malformed.fetch_add(1, std::memory_order_relaxed);
             return WidgetAskOutcome::Malformed;
         }
@@ -220,7 +247,7 @@ private:
         return oldest;
     }
 
-    // A checked name (widgetAskNameOk: <= kWidgetAskNameLen bytes) into a kWidgetAskNameLen + 1 buffer. No printf on
+    // A checked name (widgetBusNameOk: <= kWidgetAskNameLen bytes) into a kWidgetAskNameLen + 1 buffer. No printf on
     // the dispatch path (review L5: no locale, no formatting).
     static void copyName(char* dst, char const* src)
     {

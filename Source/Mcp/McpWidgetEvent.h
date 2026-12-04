@@ -21,7 +21,7 @@
 // events and sends them on the existing event address: /pd/widget_ask <use|no|back|another> <canvas> <widget> <rev> <paddr> (the kind word is free
 // there; the address is the instance, so a server can tell two boxes of one widget apart).
 //
-// Bounds: no free text travels. Widget names ai.<lowercase word> (kWidgetAskNameLen), rev a whole number 0..9999999, the address
+// Bounds: no free text travels. Widget names ai.<lowercase word> or nature.<lowercase word> (kWidgetAskNameLen), rev a whole number 0..9999999, the address
 // `p[0-9a-f]{1,16}`, the word one of four (use, no, back, another). At most one event per widget, instance and word per kWidgetEventMinGapMs (a table of
 // kWidgetEventRateSlots keys, the one used longest ago is reused), and over ALL keys at most kWidgetEventGlobalPerWindow events in any
 // kWidgetEventGlobalWindowMs (a patch that rotates through more addresses than the table holds would otherwise pass every event: each key is
@@ -93,7 +93,7 @@ class WidgetEventQueue {
 public:
     WidgetEventOutcome offer(char const* widget, double rev, char const* addr, char const* word, std::int64_t nowMs)
     {
-        if (!widgetAskNameOk(widget) || !widgetAskRevOk(rev)) return refuse(WidgetEventOutcome::Malformed);
+        if (!widgetBusNameOk(widget) || !widgetAskRevOk(rev)) return refuse(WidgetEventOutcome::Malformed);
         WidgetEventKind kind = WidgetEventKind::Use;
         if (!widgetEventKindParse(word, kind)) return refuse(WidgetEventOutcome::UnknownWord);
         if (!widgetCallAddrOk(addr)) return refuse(WidgetEventOutcome::BadAddress);

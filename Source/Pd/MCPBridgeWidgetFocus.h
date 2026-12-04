@@ -13,8 +13,9 @@
 //                               nothing. Innermost first: the first canvas that has a view shows the artist's box.
 //   mcpWidgetTargetOfBoxLocked  which askable widget a box is (a pd-lua object of the family, or the wrapper abstraction that holds
 //                               one) and the address of its pd-lua object: what the pill needs to tell THAT instance to ask.
-//   mcpTellWidgetLocked         one word and the object's address, as a list on the widget's in-name (`focused <ptr>`, `ask <ptr>`):
-//                               every instance of the widget hears it, the one with that address acts.
+//   mcpTellWidgetLocked         one word and the object's address, as a list on the widget's door (`focused <ptr>`, `ask <ptr>` on ai-<word>-in; the
+//                               nature widgets' shared `nature-in` takes `to p<ptr> <word> <ptr>`): every instance of the widget hears it, the one with
+//                               that address acts.
 
 #pragma once
 
@@ -100,19 +101,22 @@ inline mcp::WidgetPillTarget mcpWidgetTargetOfBoxLocked(t_gobj* box)
     return t;
 }
 
-// false: no receiver is bound to the widget's in-name (nobody to tell).
+// false: no receiver is bound to the widget's door (nobody to tell). The name and the atoms are mcp::widgetTellMessage's: `<word> <hex>` on ai-<word>-in
+// for an ai.* widget, `to p<hex> <word> <hex>` on the shared `nature-in` for a nature.* one (the nature branch is decided THERE, before any ai-<word>-in
+// name is derived: widgetAskInName refuses a nature name).
 inline bool mcpTellWidgetLocked(char const* widget, char const* word, std::uint64_t ptr)
 {
-    char inName[mcp::kWidgetAskNameLen + 8] = {};
-    if (!mcp::widgetAskInName(widget, inName, sizeof(inName))) return false;
-    t_symbol* const in = gensym(inName);
+    mcp::WidgetTell tell;
+    if (!mcp::widgetTellMessage(widget, word, ptr, tell)) return false;
+    t_symbol* const in = gensym(tell.inName.c_str());
     if (!in->s_thing) return false;
-    char hex[mcp::kWidgetFocusPtrChars + 1] = {};
-    mcp::widgetFocusPtrText(ptr, hex, sizeof(hex));
-    if (!hex[0]) return false;
-    t_atom a[2];
-    SETSYMBOL(&a[0], gensym(word));
-    SETSYMBOL(&a[1], gensym(hex));
-    pd_typedmess(in->s_thing, &s_list, 2, a);
+    t_atom a[mcp::kWidgetTellMaxAtoms];
+    int n = 0;
+    for (auto const& text : tell.atoms) {
+        if (n >= mcp::kWidgetTellMaxAtoms) return false;
+        SETSYMBOL(&a[n], gensym(text.c_str()));
+        ++n;
+    }
+    pd_typedmess(in->s_thing, &s_list, n, a);
     return true;
 }

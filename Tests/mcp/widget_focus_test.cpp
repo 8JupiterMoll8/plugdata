@@ -10,7 +10,9 @@
 #include "../../Source/Mcp/McpWidgetFocus.h"
 
 #include <cstdio>
+#include <cstdint>
 #include <string>
+#include <vector>
 
 static int failures = 0;
 #define CHECK(cond)                                                            \
@@ -86,6 +88,66 @@ void luaChildNames()
     CHECK(!mcp::isWidgetObjectName(nullptr, "ai.dice"));
 }
 
+// widgetTellMessage: the one word the pill's plumbing tells a widget (`focused <ptr>` when the pill opened on it, `ask <ptr>` for Enter on no text)
+// and where it goes. An ai.* widget hears `<word> <hex>` as a list on its own ai-<word>-in. A nature.* widget (nature.ball) has no ai-<word>-in:
+// its door is the family's shared `nature-in`, which takes `to <address> <word> <atoms...>`, so it hears `to p<hex> <word> <hex>` (address = this box,
+// the atom after the word = the box's id the widget compares with its own). Only focused and ask go through that door; the door's words that are
+// the artist's alone (sound, speaker, sel) can never leave from here.
+void tellMessages()
+{
+    mcp::WidgetTell t;
+    CHECK(mcp::widgetTellMessage("ai.tap", "focused", 0x55d0c8a3b2a0ULL, t));
+    CHECK(t.inName == "ai-tap-in");
+    CHECK((t.atoms == std::vector<std::string> { "focused", "55d0c8a3b2a0" }));
+    CHECK(mcp::widgetTellMessage("ai.midi5", "ask", 0x1f, t));
+    CHECK(t.inName == "ai-midi5-in");
+    CHECK((t.atoms == std::vector<std::string> { "ask", "1f" }));
+
+    CHECK(mcp::widgetTellMessage("nature.ball", "focused", 0x55d0c8a3b2a0ULL, t));
+    CHECK(t.inName == "nature-in");
+    CHECK((t.atoms == std::vector<std::string> { "to", "p55d0c8a3b2a0", "focused", "55d0c8a3b2a0" }));
+    CHECK(mcp::widgetTellMessage("nature.ball", "ask", 0x1f, t));
+    CHECK(t.inName == "nature-in");
+    CHECK((t.atoms == std::vector<std::string> { "to", "p1f", "ask", "1f" }));
+    CHECK(mcp::widgetTellMessage("nature.flock", "ask", 0xabcdef0123456789ULL, t));
+    CHECK((t.atoms == std::vector<std::string> { "to", "pabcdef0123456789", "ask", "abcdef0123456789" })); // 16 hex digits fit
+
+    // refusals leave the out untouched
+    mcp::WidgetTell keep;
+    keep.inName = "kept";
+    keep.atoms = { "kept" };
+    auto const untouched = [&keep] { return keep.inName == "kept" && keep.atoms.size() == 1 && keep.atoms[0] == "kept"; };
+    CHECK(!mcp::widgetTellMessage("ai.tap", "ask", 0, keep) && untouched());              // no pointer, no object
+    CHECK(!mcp::widgetTellMessage("nature.ball", "ask", 0, keep) && untouched());
+    CHECK(!mcp::widgetTellMessage("pd", "ask", 0x10, keep) && untouched());               // not a widget
+    CHECK(!mcp::widgetTellMessage("", "ask", 0x10, keep) && untouched());
+    CHECK(!mcp::widgetTellMessage(nullptr, "ask", 0x10, keep) && untouched());
+    CHECK(!mcp::widgetTellMessage("nature.Ball", "ask", 0x10, keep) && untouched());
+    CHECK(!mcp::widgetTellMessage("nature.", "ask", 0x10, keep) && untouched());
+    CHECK(!mcp::widgetTellMessage("nature.ball:gfx", "ask", 0x10, keep) && untouched());
+    CHECK(!mcp::widgetTellMessage("ai.Tap", "ask", 0x10, keep) && untouched());
+    CHECK(!mcp::widgetTellMessage("ai.tap", nullptr, 0x10, keep) && untouched());         // no word
+    CHECK(!mcp::widgetTellMessage("ai.tap", "", 0x10, keep) && untouched());
+    CHECK(!mcp::widgetTellMessage("nature.ball", nullptr, 0x10, keep) && untouched());
+    // the nature door takes the fork's two words only: never sound, speaker or sel (hers alone), nor anything else
+    for (char const* word : { "sound", "speaker", "sel", "who", "reload", "Ask", "ask ", "focused2", "to", "" })
+        CHECK(!mcp::widgetTellMessage("nature.ball", word, 0x10, keep) && untouched());
+    // the nature branch does not bend the ai.* names: the derived ai-<word>-in stays ai.* only
+    char buf[64] = {};
+    CHECK(!mcp::widgetAskInName("nature.ball", buf, sizeof(buf)));
+}
+
+void natureBoxesAreNotAskableBoxes()
+{
+    // A hand-selected [nature.ball] is NOT a widget the pill completes (widgetOfBoxName / widgetPillAskable stay ai.* only): the server has no reader that
+    // pairs a selected nature.ball box with its address yet, and a box counted as an askable widget silences the canvas robot's bubble, so a typed
+    // line about the ball would have no answer anywhere. The chip path (the focus word carries the target) does not need it.
+    CHECK(mcp::widgetOfBoxName("nature.ball").empty());
+    CHECK(mcp::widgetOfBoxName("nature.ball:gfx").empty());
+    CHECK(mcp::widgetOfBoxName("nature.ball.pd").empty());
+    CHECK(!mcp::widgetPillAskable("nature.ball"));
+}
+
 void targetCarriesTheDock()
 {
     // the pill's target holds what the chip's focus word asked for; it never changes who the target is
@@ -106,6 +168,8 @@ int main()
     enterAndEscape();
     boxNames();
     luaChildNames();
+    tellMessages();
+    natureBoxesAreNotAskableBoxes();
     targetCarriesTheDock();
     if (failures) {
         std::printf("widget_focus_test: %d failure(s)\n", failures);

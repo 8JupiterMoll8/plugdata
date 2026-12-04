@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <vector>
 
 namespace mcp {
 
@@ -80,6 +81,43 @@ inline bool isWidgetObjectName(char const* name, char const* widget)
     if (n.size() > 4 && n.compare(n.size() - 4, 4, ":gfx") == 0) n.resize(n.size() - 4);
     if (n.compare(0, 3, "ai-") == 0) n[2] = '.';
     return n == widget;
+}
+
+// The door of the nature family: ONE shared Pd name for every nature.* widget (the speaker floor lets a script listen on a literal name only), which takes
+// `to <address> <word> <atoms...>`: address `p<id>` (one box), the widget's own word, a name or `all`. The widget compares the box id it is told with its own.
+inline constexpr char const* kNatureDoorName = "nature-in";
+
+// The one word the pill's plumbing tells a widget and where it goes (the Pd side, mcpTellWidgetLocked, sends the symbols as ONE list on `inName`):
+//   ai.<word>       `<word> <hex>` on ai-<word>-in (every instance hears it, the one with that address acts)
+//   nature.<word>   `to p<hex> <word> <hex>` on nature-in (the door's address form; the id after the word is the box's own)
+// `word` is `focused` (the pill opened on the widget) or `ask` (Enter on no text); a nature door takes ONLY those two: the words of that door that are
+// the artist's alone (sound, speaker, sel) can never leave from here. The nature branch tests the name FIRST, because widgetAskInName, which derives the
+// ai-<word>-in name, refuses every name that is not ai.<word> (a nature name always fails there). False (out untouched): a name that is neither, no word,
+// a pointer of 0 (it names no object), or a word the nature door does not take.
+inline constexpr int kWidgetTellMaxAtoms = 4; // `to p<hex> <word> <hex>`
+
+struct WidgetTell {
+    std::string inName;
+    std::vector<std::string> atoms; // all symbols
+};
+
+inline bool widgetTellMessage(char const* widget, char const* word, std::uint64_t ptr, WidgetTell& out)
+{
+    if (!widget || !word || !*word || ptr == 0) return false;
+    char hex[kWidgetFocusPtrChars + 1] = {};
+    widgetFocusPtrText(ptr, hex, sizeof(hex));
+    if (!hex[0]) return false;
+    if (widgetNatureNameOk(widget)) {
+        if (std::strcmp(word, "focused") != 0 && std::strcmp(word, "ask") != 0) return false;
+        out.inName = kNatureDoorName;
+        out.atoms = { "to", std::string("p") + hex, word, hex };
+        return true;
+    }
+    char inName[kWidgetAskNameLen + 8] = {};
+    if (!widgetAskInName(widget, inName, sizeof(inName))) return false;
+    out.inName = inName;
+    out.atoms = { word, hex };
+    return true;
 }
 
 // The widget the pill acts on: its word and the pd-lua object's address (compared with `ask <ptr>` / `focused <ptr>` words, never

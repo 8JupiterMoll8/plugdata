@@ -2,7 +2,7 @@
 // JUCE-free, Pd-free (Source/Mcp/McpWidgetAsk.h). A pd-lua widget sends `ai-ask <widget> <rev> [words...]` (or
 // `ai-ask hello <widget>`); the bridge's receiver hands the parsed parts to mcp::WidgetAskQueue::offer under the Pd
 // lock, and the bridge's message-thread pump pops them as /pd/widget_ask events.
-//  - names: only ai.<word> widgets (bounded length, no Pd/system names);
+//  - names: only ai.<word> and nature.<word> widgets (bounded length, no Pd/system names);
 //  - rev: a whole number 0..9999999;
 //  - no free text: the event carries no words (review M4);
 //  - rate: at most one ask per widget per 2 s (a hello has its own budget), refused asks are counted, not queued;
@@ -47,6 +47,28 @@ void namesAndRevs()
     CHECK(!mcp::widgetAskNameOk("ai.a.b"));
     CHECK(!mcp::widgetAskNameOk("ai.abcdefghijklmnopqrstuvwxyz0123456789")); // > kWidgetAskNameLen
     CHECK(mcp::widgetAskNameOk(nullptr) == false);
+    // nature.<word> (reference widgets): its own check; widgetAskNameOk stays ai.* only, so every derived ai-<word>-in / ai-<word>-state name is still refused for it
+    CHECK(!mcp::widgetAskNameOk("nature.ball"));
+    CHECK(mcp::widgetNatureNameOk("nature.ball"));
+    CHECK(mcp::widgetNatureNameOk("nature.flock"));
+    CHECK(mcp::widgetNatureNameOk("nature.my_walker2"));
+    CHECK(!mcp::widgetNatureNameOk(""));
+    CHECK(!mcp::widgetNatureNameOk("nature."));
+    CHECK(!mcp::widgetNatureNameOk("nature"));
+    CHECK(!mcp::widgetNatureNameOk("ball"));
+    CHECK(!mcp::widgetNatureNameOk("ai.ball"));
+    CHECK(!mcp::widgetNatureNameOk("nature.Ball"));      // lower case only
+    CHECK(!mcp::widgetNatureNameOk("nature.1ball"));     // the word starts with a letter
+    CHECK(!mcp::widgetNatureNameOk("nature._ball"));
+    CHECK(!mcp::widgetNatureNameOk("nature.ball-in"));
+    CHECK(!mcp::widgetNatureNameOk("nature.ba ll"));
+    CHECK(!mcp::widgetNatureNameOk("nature.a.b"));
+    CHECK(!mcp::widgetNatureNameOk("Nature.ball"));
+    CHECK(!mcp::widgetNatureNameOk("nature.ball:gfx"));  // a class name is no widget word: the box name is mapped before it gets here
+    CHECK(!mcp::widgetNatureNameOk("nature.abcdefghijklmnopqrstuvwxyz0123456789")); // > kWidgetAskNameLen
+    CHECK(mcp::widgetNatureNameOk("nature.abcdefghijklmnopqrstuvwxy"));            // exactly kWidgetAskNameLen
+    CHECK(!mcp::widgetNatureNameOk("nature.abcdefghijklmnopqrstuvwxyz"));          // one over
+    CHECK(mcp::widgetNatureNameOk(nullptr) == false);
 
     CHECK(mcp::widgetAskRevOk(0));
     CHECK(mcp::widgetAskRevOk(7));
@@ -144,6 +166,66 @@ void inName()
     CHECK(mcp::widgetAskInName("ai.tap", out, sizeof(out)));
     CHECK(std::strcmp(out, "ai-tap-in") == 0);
     CHECK(!mcp::widgetAskInName("pd", out, sizeof(out)));
+    // a nature name has no ai-<word>-in: its door is the family's shared `nature-in` (McpWidgetFocus.h widgetTellMessage)
+    out[0] = 'x';
+    CHECK(!mcp::widgetAskInName("nature.ball", out, sizeof(out)));
+    CHECK(out[0] == 'x'); // untouched
+}
+
+// nature.<word> (reference widgets, nature.ball): the nature widgets talk on the same `ai-ask` bus as the ai.* ones, so the SAME three kinds
+// pass for them: a hello (the server answers `askable 1`), an ask (her Enter key / the chip's words: "more about this") and the focus (the
+// pill opens docked on the ball's talk line). Same bounds as for ai.*: whole-number rev, a pointer for a focus, the per-widget budgets.
+void natureWidgets()
+{
+    WidgetAskQueue q;
+    mcp::WidgetAskEvent e;
+    CHECK(q.offer(WidgetAskKind::Hello, "nature.ball", 0, 1000) == WidgetAskOutcome::Queued);
+    CHECK(q.pop(e) && e.kind == WidgetAskKind::Hello && std::strcmp(e.widget, "nature.ball") == 0 && e.rev == 0);
+    CHECK(q.offer(WidgetAskKind::Ask, "nature.ball", 4, 1000, 0, "p55d0c8a3b2a0") == WidgetAskOutcome::Queued);
+    CHECK(q.pop(e) && e.kind == WidgetAskKind::Ask && std::strcmp(e.widget, "nature.ball") == 0 && e.rev == 4 && std::strcmp(e.addr, "p55d0c8a3b2a0") == 0);
+    mcp::PillDock dock;
+    dock.docked = true;
+    dock.x = 28;
+    dock.y = 180;
+    dock.w = 300;
+    dock.h = 24;
+    std::strcpy(dock.subject, "the gravity knob");
+    CHECK(q.offer(WidgetAskKind::Focus, "nature.ball", 4, 1000, 0x55d0c8a3b2a0ULL, nullptr, &dock) == WidgetAskOutcome::Queued);
+    CHECK(q.pop(e) && e.kind == WidgetAskKind::Focus && std::strcmp(e.widget, "nature.ball") == 0 && e.ptr == 0x55d0c8a3b2a0ULL);
+    CHECK(e.dock.docked && e.dock.w == 300 && std::strcmp(e.dock.subject, "the gravity knob") == 0);
+
+    // the same refusals as for an ai.* widget, for every kind
+    CHECK(q.offer(WidgetAskKind::Ask, "nature.ball", -1, 5000) == WidgetAskOutcome::Malformed);                    // bad rev
+    CHECK(q.offer(WidgetAskKind::Ask, "nature.ball", 1.5, 5000) == WidgetAskOutcome::Malformed);
+    CHECK(q.offer(WidgetAskKind::Focus, "nature.ball", 4, 5000, 0) == WidgetAskOutcome::Malformed);                // no pointer
+    CHECK(q.offer(WidgetAskKind::Focus, "nature.ball", -1, 5000, 0x10) == WidgetAskOutcome::Malformed);
+    for (auto kind : { WidgetAskKind::Hello, WidgetAskKind::Ask, WidgetAskKind::Focus }) {
+        for (char const* bad : { "nature.", "nature", "nature.Ball", "nature.1x", "nature.ball-in", "nature.a.b", "Nature.ball", "naturee.ball", "nature.ball:gfx", "", "pd" })
+            CHECK(q.offer(kind, bad, 1, 6000, 0x10, "p1") == WidgetAskOutcome::Malformed);
+        CHECK(q.offer(kind, nullptr, 1, 6000, 0x10, "p1") == WidgetAskOutcome::Malformed);
+    }
+    CHECK(!q.pop(e));
+    auto const counts = q.takeCounts();
+    CHECK(counts.malformed == 4 + 3 * 12 && counts.rateLimited == 0 && counts.full == 0);
+
+    // budgets are the ai.* ones: an ask 2 s apart, a focus 300 ms apart, a hello of its own; another nature widget has its own
+    WidgetAskQueue r;
+    CHECK(r.offer(WidgetAskKind::Ask, "nature.ball", 1, 10000) == WidgetAskOutcome::Queued);
+    CHECK(r.offer(WidgetAskKind::Ask, "nature.ball", 2, 10500) == WidgetAskOutcome::RateLimited);
+    CHECK(r.offer(WidgetAskKind::Ask, "nature.flock", 1, 10600) == WidgetAskOutcome::Queued);
+    CHECK(r.offer(WidgetAskKind::Ask, "ai.tap", 1, 10600) == WidgetAskOutcome::Queued);   // an ai widget is not touched by it
+    CHECK(r.offer(WidgetAskKind::Hello, "nature.ball", 0, 10700) == WidgetAskOutcome::Queued);
+    CHECK(r.offer(WidgetAskKind::Ask, "nature.ball", 3, 12000) == WidgetAskOutcome::Queued);
+    CHECK(r.offer(WidgetAskKind::Focus, "nature.ball", 3, 20000, 0x10) == WidgetAskOutcome::Queued);
+    CHECK(r.offer(WidgetAskKind::Focus, "nature.ball", 3, 20000 + mcp::kWidgetFocusMinGapMs - 1, 0x10) == WidgetAskOutcome::RateLimited);
+    CHECK(r.offer(WidgetAskKind::Focus, "nature.ball", 3, 20100, 0x11) == WidgetAskOutcome::Queued); // another instance: its own budget
+
+    // the old names are as before
+    WidgetAskQueue t;
+    CHECK(t.offer(WidgetAskKind::Ask, "ai.draw", 7, 1000) == WidgetAskOutcome::Queued);
+    CHECK(t.offer(WidgetAskKind::Hello, "ai.tap", 0, 1000) == WidgetAskOutcome::Queued);
+    CHECK(t.offer(WidgetAskKind::Focus, "ai.tap", 1, 1000, 0x10) == WidgetAskOutcome::Queued);
+    CHECK(t.offer(WidgetAskKind::Ask, "ai.Draw", 7, 1000) == WidgetAskOutcome::Malformed);
 }
 
 // The chip's focus word (`ai-ask focus <widget> <rev> <ptr>`): the pressed widget asks the fork to select it and open the pill.
@@ -324,6 +406,7 @@ int main()
     rateTableBounded();
     queueFull();
     inName();
+    natureWidgets();
     focusKind();
     askCarriesItsAddress();
     focusCarriesTheDock();

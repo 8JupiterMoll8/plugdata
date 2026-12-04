@@ -2996,6 +2996,133 @@ void runWidgetFocusCases(Harness& h, PluginProcessor& processor, MCPBridge& brid
     sleepMs(300);
     CHECK(callsNow().empty() && seenNow().empty()); // held too long: dropped, nobody told
 
+    // 10. nature.* widgets (nature.ball, the nature family): the SAME bus. A hello, an ask (her Enter key: `more about this`), a focus (the pill opens
+    //     docked on the ball's line) and her marks (ai-event) pass for a nature name; the fork tells the widget `focused` / `ask` on the family's
+    //     shared door `nature-in` as `to p<hex> <word> <hex>` (the ai.* widgets hear `<word> <hex>` on ai-<word>-in). Nothing else changes: no
+    //     ai-<word>-in is derived for it, and a hand-selected [nature.ball] is no askable widget (widgetOfBoxName stays ai.*), so Enter on a
+    //     selected ball with no text just closes the pill.
+    static t_class* natureGfx = nullptr;
+    CHECK(host->pdWait([&] {
+        if (natureGfx) return;
+        natureGfx = class_new(gensym("nature.ball:gfx"), reinterpret_cast<t_newmethod>(+[]() -> void* { return pd_new(natureGfx); }), nullptr,
+            sizeof(t_object), 0, static_cast<t_atomtype>(0));
+    }, 2000));
+    auto natureMade = h.call("/pd/batch_atomic",
+        { "main", "fk10", 0, 0, 0, 1, 0,
+            "fk_n", 2600, 240, "obj", "nature.ball:gfx", 0,
+            0, 5, 10, 0 },
+        "/pd/batch_atomic/reply/fk10");
+    CHECK(natureMade.has_value() && natureMade->num(0) == 1);
+    t_gobj* boxN = nullptr;
+    std::string natureTab;
+    t_object* natureProbe = nullptr;
+    CHECK(host->pdWait([&] {
+        boxN = host->resolveStableId("main", "fk_n");
+        if (mainRoot) natureTab = host->identity.keyOf(mainRoot);
+        natureProbe = reinterpret_cast<t_object*>(pd_new(probeClass));
+        pd_bind(&natureProbe->ob_pd, gensym("nature-in"));
+    }, 2000));
+    CHECK(boxN && !natureTab.empty());
+    std::uint64_t const ptrN = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(boxN));
+    std::string const hexN = hexOf(boxN);
+
+    // 10a. A focus: the pointer names the box on the canvas, the GUI is offered it, the ball is told `focused` on nature-in (and ONLY there: the
+    //      probe on ai-knob-in heard nothing). No event goes to the server. The dock tail rides along as for an ai.* widget.
+    sleepMs(400);
+    clearAll();
+    h.replies.clear();
+    sendToAiAsk(host, &s_list, { symAtom("focus"), symAtom("nature.ball"), numAtom(5), symAtom(hexN.c_str()), numAtom(28), numAtom(180), numAtom(300), numAtom(24),
+        symAtom("subject"), symAtom("gravity"), symAtom("knob") });
+    CHECK(waitFor([] { return !callsNow().empty() && !seenNow().empty(); }, 3000));
+    {
+        auto const c = callsNow();
+        CHECK(c.size() == 1);
+        if (c.size() == 1) {
+            CHECK(c[0].box == boxN && c[0].cnv == mainRoot && c[0].widget == "nature.ball" && c[0].ptr == ptrN);
+            CHECK(c[0].dock.docked && c[0].dock.w == 300 && std::strcmp(c[0].dock.subject, "gravity knob") == 0);
+        }
+        auto const told = seenNow();
+        CHECK(told.size() == 1 && told[0] == "list to p" + hexN + " focused " + hexN);
+    }
+    CHECK(!h.replies.waitFor("/pd/widget_ask", 400).has_value());
+
+    // 10b. Enter on no text (askWidget): the ball is told `ask` as `to p<hex> ask <hex>`; a stale address is told too (the widget compares it
+    //      with its own and ignores a stranger's); an invalid target tells nobody.
+    clearAll();
+    mcp::WidgetPillTarget tBall;
+    tBall.widget = "nature.ball";
+    tBall.luaPtr = ptrN;
+    CHECK(tBall.valid());
+    CHECK(bridge.askWidget(tBall));
+    {
+        auto const heard = seenNow();
+        CHECK(heard.size() == 1 && heard[0] == "list to p" + hexN + " ask " + hexN);
+    }
+    mcp::WidgetPillTarget tOther = tBall;
+    tOther.luaPtr = ptrN + 0x10;
+    clearAll();
+    CHECK(bridge.askWidget(tOther));
+    {
+        auto const heard = seenNow();
+        std::string const hexOther = hexOf(reinterpret_cast<t_gobj const*>(static_cast<std::uintptr_t>(ptrN + 0x10)));
+        CHECK(heard.size() == 1 && heard[0] == "list to p" + hexOther + " ask " + hexOther);
+    }
+    mcp::WidgetPillTarget tBad = tBall;
+    tBad.widget = "nature.Ball"; // no such widget name
+    clearAll();
+    CHECK(!bridge.askWidget(tBad));
+    CHECK(seenNow().empty());
+
+    // 10c. A hello and an ask: ONE event each on /pd/widget_ask, the tab named by the box of the shadow class on the patch, the ask carrying the
+    //      address as the 5th argument. A malformed nature name is refused with the one console line.
+    h.replies.clear();
+    sendToAiAsk(host, gensym("hello"), { symAtom("nature.ball") });
+    auto natureHello = h.replies.waitFor("/pd/widget_ask", 2000);
+    CHECK(natureHello && natureHello->str(0) == "hello" && natureHello->str(2) == "nature.ball" && natureHello->str(1) == natureTab && natureHello->args.size() == 4);
+    sendToAiAsk(host, &s_list, { symAtom("nature.ball"), numAtom(7), symAtom(("p" + hexN).c_str()) });
+    auto natureAsk = h.replies.waitFor("/pd/widget_ask", 2000);
+    CHECK(natureAsk && natureAsk->str(0) == "ask" && natureAsk->str(2) == "nature.ball" && natureAsk->num(3) == 7 && natureAsk->str(1) == natureTab);
+    CHECK(natureAsk && natureAsk->args.size() == 5 && natureAsk->str(4) == "p" + hexN);
+    uint64_t const beforeNatureBad = host->consoleSeqNow();
+    sendToAiAsk(host, gensym("nature.Ball"), { numAtom(1) });
+    sendToAiAsk(host, gensym("nature."), { numAtom(1) });
+    CHECK(!h.replies.waitFor("/pd/widget_ask", 400).has_value());
+    CHECK(consoleHas(host, beforeNatureBad, "without a widget name (ai.<word> or nature.<word>)", 2000));
+
+    // 10d. Her marks: `ai-event nature.ball <rev> <paddr> use|no|another|back` is the same event as for an ai.* widget.
+    for (char const* word : { "use", "no", "another", "back" }) {
+        h.replies.clear();
+        CHECK(host->pdWait([&] {
+            t_symbol* const bus = gensym("ai-event");
+            if (!bus->s_thing) return;
+            t_atom a[4];
+            SETSYMBOL(&a[0], gensym("nature.ball"));
+            SETFLOAT(&a[1], 3);
+            SETSYMBOL(&a[2], gensym(("p" + hexN).c_str()));
+            SETSYMBOL(&a[3], gensym(word));
+            pd_typedmess(bus->s_thing, &s_list, 4, a);
+        }, 2000));
+        auto mark = h.replies.waitFor("/pd/widget_ask", 2000);
+        CHECK(mark && mark->args.size() == 5 && mark->str(0) == word && mark->str(2) == "nature.ball" && mark->num(3) == 3 && mark->str(4) == "p" + hexN);
+    }
+
+    // 10e. A hand-selected [nature.ball] is no askable widget (the pill's Enter on no text just closes), and a nature name derives no ai-<word>-in.
+    CHECK(!bridge.widgetTargetOfBox(boxN).valid());
+
+    // 10f. Nothing bound on nature-in: nobody is told (false), the focus still reaches the GUI.
+    CHECK(host->pdWait([&] {
+        if (natureProbe) { pd_unbind(&natureProbe->ob_pd, gensym("nature-in")); pd_free(&natureProbe->ob_pd); }
+        natureProbe = nullptr;
+    }, 2000));
+    CHECK(!bridge.askWidget(tBall));
+    sleepMs(350);
+    clearAll();
+    sendToAiAsk(host, &s_list, { symAtom("focus"), symAtom("nature.ball"), numAtom(5), symAtom(hexN.c_str()) });
+    CHECK(waitFor([] { return !callsNow().empty(); }, 3000));
+    sleepMs(300);
+    CHECK(callsNow().size() == 1 && seenNow().empty());
+    h.call("/pd/batch_atomic", { "main", "fk11", 1, 0, 0, 0, 0, "fk_n", 0, 5, 10, 0 }, "/pd/batch_atomic/reply/fk11");
+
     bridge.setWidgetFocusSinkForTests({});
     bridge.setWidgetFocusMouseHeldForTests({});
     CHECK(host->pdWait([&] {
