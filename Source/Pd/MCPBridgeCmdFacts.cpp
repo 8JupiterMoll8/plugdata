@@ -5,7 +5,7 @@
 */
 
 // V1 read-only facts for the doctor (2026-11-06): /pd/inlet_values, /pd/wire_activity, /pd/audio_device, /pd/broken,
-// /pd/console_history. None of them changes the patch or the audio. The Pd reads run in the Pd context (message
+// /pd/console_history, and (2026-12-06, widget x-ray step C1) /pd/lua_layers. None of them changes the patch or the audio. The Pd reads run in the Pd context (message
 // thread under sys_lock, McpHost::pdWait); the device and console reads on the message thread. Nothing here runs on
 // the audio thread; the one audio/Pd-thread part is the wire window's record() (MCPBridgeWireActivity.h).
 
@@ -15,6 +15,7 @@
 #include "MCPBridgeBroken.h"
 #include "MCPBridgeObjectValues.h" // mcpGobjIsLive
 #include "MCPBridgePdAccessors.h"
+#include "Mcp/McpLuaLayers.h" // 2026-12-06: /pd/lua_layers, what the host holds of one pd-lua box's drawing
 
 #include <map>
 
@@ -496,4 +497,52 @@ void MCPBridge::pdConsoleHistory(const juce::String& action, const juce::OSCMess
     root->setProperty("lines", list);
     root->setProperty("note", "seq is monotonic (a repeated line keeps one entry, its seq and repeats move); the last 800 lines are kept; warnings are stored as errors");
     sendReply("/pd/console_history/reply/" + corr, toJson(root));
+}
+
+// ── /pd/lua_layers <corrId> <tempId> [canvas] ───────────────────────────────────────────────────────────────────
+// 2026-12-06 (capability lua_layers; widget x-ray, mcp-server docs/plans/WIDGET-XRAY.md step 5; Source/Mcp/McpLuaLayers.h). What the HOST holds of the
+// drawing of ONE pd-lua box: per layer the commands of the last finished frame, its place in the draw order, how old it is, and whether a frame began
+// and never ended; and whether a view of the box is on screen. The box is resolved on the message thread under the Pd lock at the moment of use (`canvas`
+// defaults to main); the buffers are read where they live (LuaObject.h, MCP-CARRIED(lua-xray)). Nothing is guessed: no canvas / no box / not a pd-lua box /
+// no GUI view holding it is a refusal with its reason, never an empty list.
+// Reply: /pd/lua_layers/reply/<corrId> <JSON>: {ok, tempId, class, shown, views, layers:[{layer, commands, order, ageMs, pending, pendingCommands}]} or
+// {ok:false, reason, error, tempId}.
+void MCPBridge::pdLuaLayers(const juce::String& action, const juce::OSCMessage& msg)
+{
+    juce::ignoreUnused(action);
+    auto const correlationId = msg.size() > 0 ? getArgString(msg[0]) : juce::String("0");
+    auto const tempId = msg.size() > 1 ? getArgString(msg[1]) : juce::String();
+    auto const canvasName = normalizeCanvas(msg.size() > 2 ? getArgString(msg[2]) : juce::String("main"));
+    auto const address = "/pd/lua_layers/reply/" + correlationId;
+    auto const finish = [this, address, tempId](mcp::lualayers::Facts const& f, mcp::lualayers::ViewRead const& v, juce::String const& cls) {
+        sendReply(address, juce::String(mcp::lualayers::replyFor(f, v, tempId.toStdString(), cls.toStdString())));
+    };
+
+    mcp::lualayers::Facts none;
+    mcp::lualayers::ViewRead nothing;
+    if (!processor || msg.size() < 2 || !mcp::lualayers::canvasNameOk(canvasName.toStdString())) return finish(none, nothing, {});
+    t_canvas* cnv = processor->getMcp()->getCanvasBySymbol(canvasName);
+    if (!cnv) return finish(none, nothing, {});
+    none.canvasFound = true; // from here on a refusal is about the box
+    if (!mcp::luareload::tempIdOk(tempId.toStdString())) return finish(none, nothing, {});
+
+    postMessage([proc = processor, cnv, canvasName, tempId, finish]() {
+        mcp::lualayers::Facts f;
+        mcp::lualayers::ViewRead v;
+        juce::String className;
+        f.canvasFound = !mcpCanvasGone(cnv);
+        if (f.canvasFound) {
+            auto* host = proc->getMcp();
+            McpHost::PdLockScope lock(*proc);
+            t_gobj* g = host->resolveStableId(canvasName, tempId);
+            t_object* ob = (g && mcpGobjIsLive(cnv, g)) ? pd::Interface::checkObject(g) : nullptr;
+            f.boxFound = ob != nullptr;
+            if (ob) {
+                className = juce::String::fromUTF8(class_getname(pd_class(&ob->ob_pd)));
+                f.isPdLua = mcpIsPdLuaObject(ob);
+                if (f.isPdLua) mcp::luaLayersOf(ob, v);
+            }
+        }
+        finish(f, v, className);
+    });
 }

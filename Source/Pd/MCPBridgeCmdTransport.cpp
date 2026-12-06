@@ -463,6 +463,10 @@ std::vector<std::string> MCPBridge::capabilityList() const
         // the box recreated from its script, cables and tempId kept). Reply /pd/lua_reload/reply/<corrId> <JSON>, ok only when the recreation is proven
         // (Source/Mcp/McpLuaReload.h; docs/mcp-bridge/NIGHT-1203-WIRE.md).
         "lua_reload",
+        // 2026-12-06 (widget x-ray, C1): /pd/lua_layers <corrId> <tempId> [canvas]: what the host holds of ONE pd-lua box's drawing (commands of the last finished
+        // frame per layer, draw order, age, a half frame that never ended, whether a view shows the box). Reply /pd/lua_layers/reply/<corrId> <JSON>
+        // (Source/Mcp/McpLuaLayers.h; LuaObject.h MCP-CARRIED(lua-xray)).
+        "lua_layers",
     };
     // P4.1 S2: the v2 listener is up (TCP 127.0.0.1, port and token in the discovery file).
     if (v2Server.running())

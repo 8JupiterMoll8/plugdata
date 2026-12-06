@@ -16,6 +16,8 @@ extern "C" {
 #undef PLUGDATA
 }
 #include "Mcp/McpLuaMouse.h" // MCP-HOOK(playMode)
+#include "Mcp/McpLuaLayers.h" // MCP-CARRIED(lua-xray)
+#include <map> // MCP-CARRIED(lua-xray)
 
 // Turns the properties a Lua object declares in its properties() method into regular object parameters,
 // and sends inspector changes back to the Lua method that belongs to each property
@@ -233,6 +235,7 @@ class LuaObject final : public ObjectBase
     CriticalSection frameSwapLock;
     UnorderedSegmentedMap<int, HeapArray<LuaGuiMessage>> guiCommandBuffer;
     UnorderedSegmentedMap<int, HeapArray<LuaGuiMessage>> currentFrame;
+    std::map<int, double> lastEndMs; // MCP-CARRIED(lua-xray): the millisecond counter at each layer's last lua_end_paint (written under frameSwapLock)
 
     static inline auto allDrawTargets = UnorderedMap<t_pdlua*, SmallArray<LuaObject*>>();
 
@@ -927,11 +930,71 @@ public:
             if (sym == gensym("lua_end_paint")) {
                 object->frameSwapLock.enter();
                 object->currentFrame[layer] = object->guiCommandBuffer[layer];
+                object->lastEndMs[layer] = Time::getMillisecondCounterHiRes(); // MCP-CARRIED(lua-xray)
                 object->frameSwapLock.exit();
                 object->guiCommandBuffer[layer].clear();
                 object->triggerAsyncUpdate();
             }
         }
+    }
+
+    // MCP-CARRIED(lua-xray): what this host holds of the drawing of ONE pd-lua box (/pd/lua_layers, Source/Mcp/McpLuaLayers.h). Pd lock and message
+    // thread: allDrawTargets and the paint buffers change only in the Pd context, currentFrame and lastEndMs are read under frameSwapLock. `order` is
+    // the place a layer has in the walk of render(), taken from the same container render() copies.
+    static bool mcpLayersOf(void const* pdlua, mcp::lualayers::ViewRead& out)
+    {
+        out = {};
+        out.nowMs = Time::getMillisecondCounterHiRes();
+        auto const it = allDrawTargets.find(static_cast<t_pdlua*>(const_cast<void*>(pdlua)));
+        if (it == allDrawTargets.end() || it->second.empty())
+            return false;
+        LuaObject* view = nullptr; // the first view that is on screen, else the first live one
+        for (auto* object : it->second) {
+            if (!object->ptr.isValid()) // a view of a box that was deleted or recreated stays in the map until the next sync: never read it
+                continue;
+            bool const showing = object->isShowing();
+            ++out.views;
+            if (view == nullptr || (showing && !out.shown))
+                view = object;
+            out.shown = out.shown || showing;
+        }
+        if (view == nullptr)
+            return false;
+        auto const startMark = gensym("lua_start_paint");
+        auto const endMark = gensym("lua_end_paint");
+        auto const drawing = [startMark, endMark](HeapArray<LuaGuiMessage> const& messages) {
+            int count = 0;
+            for (auto const& message : messages)
+                count += (message.symbol != startMark && message.symbol != endMark) ? 1 : 0;
+            return count;
+        };
+        std::map<int, mcp::lualayers::LayerState> byLayer;
+        {
+            ScopedLock const lock(view->frameSwapLock);
+            int order = 0;
+            for (auto const& [layer, messages] : view->currentFrame) {
+                auto& state = byLayer[layer];
+                state.layer = layer;
+                state.frameCommands = drawing(messages);
+                state.frameOrder = order++;
+            }
+            for (auto const& [layer, stamp] : view->lastEndMs) {
+                auto& state = byLayer[layer];
+                state.layer = layer;
+                state.lastEndMs = stamp;
+            }
+        }
+        for (auto const& [layer, messages] : view->guiCommandBuffer) {
+            if (messages.empty())
+                continue;
+            auto& state = byLayer[layer];
+            state.layer = layer;
+            state.bufferOpen = true;
+            state.bufferCommands = drawing(messages);
+        }
+        for (auto const& [layer, state] : byLayer)
+            out.layers.push_back(state);
+        return true;
     }
 
     ObjectParameters getParameters() override
@@ -1182,3 +1245,9 @@ public:
             cnv->editor->openTextEditors.add_unique(ptr);
     }
 };
+
+// MCP-CARRIED(lua-xray): the entry of the seam (Source/Mcp/McpLuaLayers.h). LuaObject.h is included by ObjectBase.cpp alone, so this is defined once.
+bool mcp::luaLayersOf(void const* pdlua, mcp::lualayers::ViewRead& out)
+{
+    return LuaObject::mcpLayersOf(pdlua, out);
+}

@@ -83,6 +83,7 @@ MCP_VERB(pd, "wire_activity", pdWireActivity)
 MCP_VERB(pd, "audio_device", pdAudioDevice)
 MCP_VERB(pd, "broken", pdBroken)
 MCP_VERB(pd, "console_history", pdConsoleHistory)
+MCP_VERB(pd, "lua_layers", pdLuaLayers)
 
 // ── pd: docs ──
 MCP_VERB(pd, "doc_get", pdDocGet)

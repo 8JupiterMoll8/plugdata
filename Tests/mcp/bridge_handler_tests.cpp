@@ -8031,7 +8031,7 @@ void runZeroArgCases(Harness& h)
         auto const* e = f ? f->find("error") : nullptr;
         refused += (f && field(*f, "outcome") == "rejected" && e && field(*e, "code") == "bad_frame") ? 1 : 0;
     }
-    CHECK(guarded == 31 && refused == guarded); // +1 night 1203 /pd/lua_reload (minArgs 3); +1 ai.ear /meter/ear (minArgs 1, night item 8); +1 ai_widget phase 3 widget_call (minArgs 4; counts once the v2 schema has its row); +1 truth slice 3 send_checked (minArgs 4); 19 since /pd/midi_devices (minArgs 1); +2 P11 /pd/bound, /pd/selection_get; +2 P12c approval_show/clear (minArgs 2); +3 P12a flow_mode_get/off, ownership (P12a.1: the offer verb is gone); +1 Alphi drop 1 alphi_say (minArgs 1)
+    CHECK(guarded == 32 && refused == guarded); // +1 widget x-ray C1 /pd/lua_layers (minArgs 2); +1 night 1203 /pd/lua_reload (minArgs 3); +1 ai.ear /meter/ear (minArgs 1, night item 8); +1 ai_widget phase 3 widget_call (minArgs 4; counts once the v2 schema has its row); +1 truth slice 3 send_checked (minArgs 4); 19 since /pd/midi_devices (minArgs 1); +2 P11 /pd/bound, /pd/selection_get; +2 P12c approval_show/clear (minArgs 2); +3 P12a flow_mode_get/off, ownership (P12a.1: the offer verb is gone); +1 Alphi drop 1 alphi_say (minArgs 1)
 }
 
 // Alphi drop 1, step W: /pd/alphi_say <json {text, kind, state, turn, ttlMs}>. No reply on v1 (nothing at all comes
@@ -9224,6 +9224,56 @@ void runLuaReloadCases(Harness& h, PluginProcessor& processor)
     h.call("/pd/batch_atomic", { "main", "lr9", 3, 0, 0, 0, 0, "lr_f", "lr_lua", "lr_plain", 0, 5, 10, 0 }, "/pd/batch_atomic/reply/lr9");
 }
 
+// 2026-12-06 (widget x-ray, C1): /pd/lua_layers <corrId> <tempId> [canvas] (capability lua_layers), what the HOST holds of one pd-lua box's drawing. The
+// headless processor has no editor, so no LuaObject view exists: a Lua stand-in is answered `no_view`, never an empty list (an empty list would read as "the
+// host drew nothing"); a missing canvas / box / a box that is not Lua is refused with its reason; nothing is ever ok:true without a view. The per-layer
+// numbers are held by Tests/mcp/lua_layers_test.cpp (the facts and the JSON) and read live by the scratch-HOME repro (the live gate).
+void runLuaLayersCases(Harness& h, PluginProcessor& processor)
+{
+    std::printf("lua_layers (widget x-ray C1): the host's drawing of one pd-lua box; every refusal names its reason, no view is never an empty answer\n");
+    (void)processor;
+    CHECK(hasCap(h, "lua_layers", "ll0"));
+    if (!luaLikeClass) { // made by runLuaProxyCases, which runs first
+        CHECK(false);
+        return;
+    }
+    auto made = h.call("/pd/batch_atomic",
+        { "main", "ll1", 0, 0, 0, 2, 0,
+            "ll_lua", 3300, 100, "obj", "mcp_lualike", 0,
+            "ll_plain", 3300, 160, "obj", "lop~", 1, "100",
+            0, 5, 10, 0 },
+        "/pd/batch_atomic/reply/ll1");
+    CHECK(made.has_value() && made->num(0) == 2);
+    int corr = 0;
+    auto call = [&](std::vector<A> args) {
+        auto const id = "lll" + std::to_string(++corr);
+        std::vector<A> all { A(id.c_str()) };
+        for (auto const& a : args) all.push_back(a);
+        auto r = h.callList("/pd/lua_layers", all, "/pd/lua_layers/reply/" + id);
+        CHECK(r.has_value());
+        return r ? parseJson(*r) : juce::var();
+    };
+    auto const refused = [](juce::var const& json, char const* reason) {
+        return !static_cast<bool>(json["ok"]) && json["reason"].toString() == reason && json["error"].toString().isNotEmpty() && json["layers"].isVoid();
+    };
+    // 1. Nothing is claimed for what is not there: an unknown canvas, an unknown id, a malformed id.
+    CHECK(refused(call({ A("ll_lua"), A("no_such_canvas") }), "no_canvas"));
+    CHECK(refused(call({ A("ll_gone"), A("main") }), "no_box"));
+    CHECK(refused(call({ A("has space"), A("main") }), "no_box"));
+    // 2. A box that is not a Lua object is never read as one.
+    {
+        auto const json = call({ A("ll_plain") });
+        CHECK(refused(json, "not_lua") && json["tempId"].toString() == "ll_plain");
+    }
+    // 3. The Lua stand-in: no GUI view in a headless run, so the host cannot say: no_view, with the id echoed (the canvas defaults to main).
+    {
+        auto const json = call({ A("ll_lua") });
+        CHECK(refused(json, "no_view") && json["tempId"].toString() == "ll_lua");
+        CHECK(refused(call({ A("ll_lua"), A("main") }), "no_view")); // the same with the canvas named
+    }
+    h.call("/pd/batch_atomic", { "main", "ll9", 2, 0, 0, 0, 0, "ll_lua", "ll_plain", 0, 5, 10, 0 }, "/pd/batch_atomic/reply/ll9");
+}
+
 void runWidgetCallCases(Harness& h, PluginProcessor& processor)
 {
     std::printf("widget_call (ai_widget plan phase 3): one call, one collector, no control window\n");
@@ -10027,6 +10077,7 @@ int main()
             runWidgetStateSeamCases(harness, processor, *bridge);
             runWidgetCallCases(harness, processor);
             runLuaReloadCases(harness, processor);
+            runLuaLayersCases(harness, processor);
             runWidgetEventCases(harness, processor, *bridge);
             runThingDragCases(processor, *bridge);
             runWireActivityCases(harness);
