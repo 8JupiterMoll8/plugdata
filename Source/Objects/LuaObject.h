@@ -233,8 +233,8 @@ class LuaObject final : public ObjectBase
     };
 
     CriticalSection frameSwapLock;
-    UnorderedSegmentedMap<int, HeapArray<LuaGuiMessage>> guiCommandBuffer;
-    UnorderedSegmentedMap<int, HeapArray<LuaGuiMessage>> currentFrame;
+    std::map<int, HeapArray<LuaGuiMessage>> guiCommandBuffer; // MCP-CARRIED(lua-layer-order): by layer, so render() draws 1, 2, 3 whatever order the layers ended in (a segmented map walks in insertion order)
+    std::map<int, HeapArray<LuaGuiMessage>> currentFrame; // MCP-CARRIED(lua-layer-order)
     std::map<int, double> lastEndMs; // MCP-CARRIED(lua-xray): the millisecond counter at each layer's last lua_end_paint (written under frameSwapLock)
 
     static inline auto allDrawTargets = UnorderedMap<t_pdlua*, SmallArray<LuaObject*>>();
@@ -926,6 +926,8 @@ public:
                 }
                 return;
             }
+            if (sym == gensym("lua_start_paint")) // MCP-CARRIED(lua-layer-order)
+                object->guiCommandBuffer[layer].clear(); // MCP-CARRIED(lua-layer-order): a frame that never ended (an error mid-paint) must not leak into the next one
             object->guiCommandBuffer[layer].add({ sym, argc, argv });
             if (sym == gensym("lua_end_paint")) {
                 object->frameSwapLock.enter();
