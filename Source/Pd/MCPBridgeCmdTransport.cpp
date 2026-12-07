@@ -372,6 +372,9 @@ std::vector<std::string> MCPBridge::capabilityList() const
         "screenshot_canvas",
         // PRD 1.4: native GEM render-window capture (no patch objects)
         "gem_capture",
+        // Fork night C0: /pd/gem_capture reads the frame of an active [gemcanvas] (its reply carries the source as arg 2),
+        // not the hidden desktop window; without this cap a capture under a [gemcanvas] shows the patch behind the window
+        "gem_capture_canvas",
         // PRD 1.5: programmatic GUI selection by tempId (highlight)
         "select",
         // PRD overlay: per-object AI state markers drawn on the canvas

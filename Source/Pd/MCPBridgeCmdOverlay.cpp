@@ -8,6 +8,7 @@
 
 #include "MCPBridgeCmdCommon.h"
 #include "Mcp/McpTagBook.h" // fork night B: annotate modes, the measurement's own tag
+#include "Objects/GemCapture.h" // fork night C0: the [gemcanvas] frame
 
     // /pd/select <canvas> <count> <tempId…> <corrId>
     // PRD 1.5: programmatically SET the GUI selection (highlight) by tempId so
@@ -922,7 +923,11 @@ void MCPBridge::pdScreenshotCanvas(const juce::String& action, const juce::OSCMe
     // no pix_snap/pix_write helper objects, no patch mutation. Mirrors
     // screenshot_canvas (XGetImage via createSnapshotOfNativeWindow, on the
     // JUCE message thread). DSP untouched — zero dropout.
-    // Reply: /pd/gem_capture/reply/<corrId> <absPath | error:...>
+    // Fork night C0 (cap gem_capture_canvas): with a [gemcanvas] on the patch the desktop Gem window is
+    // hidden and the picture lives in the canvas, so the frame the canvas box draws is captured instead
+    // (a window grab would return the patch behind the hidden window).
+    // Reply: /pd/gem_capture/reply/<corrId> <absPath | error:...> [source]
+    // source: window | canvas | canvas-seethrough (a see-through frame sits on a grey checkerboard)
 void MCPBridge::pdGemCapture(const juce::String& action, const juce::OSCMessage& msg)
 {
     auto  correlationId = msg.size() >= 1 ? getArgString(msg[0]) : "0";
@@ -931,7 +936,22 @@ void MCPBridge::pdGemCapture(const juce::String& action, const juce::OSCMessage&
 
     postMessage([proc = processor, scale, correlationId, bridge = this]() {
 #if ENABLE_GEM
-        auto img = proc->getMcp()->gui().captureGemWindow();
+        juce::Image img;
+        juce::String source = "window";
+        GemCanvasCapture canvasState = GemCanvasCapture::NoCanvas;
+        bool seeThrough = false;
+        {
+            McpHost::PdLockScope lock(*proc); // a [gemcanvas] deleted under the read would free its pixels
+            canvasState = captureGemCanvasImage(img, seeThrough);
+        }
+        if (canvasState == GemCanvasCapture::NoFrame) {
+            bridge->sendReply("/pd/gem_capture/reply/" + correlationId, juce::String("error:no_gem_canvas_frame"));
+            return;
+        }
+        if (canvasState == GemCanvasCapture::Ok)
+            source = seeThrough ? "canvas-seethrough" : "canvas";
+        else
+            img = proc->getMcp()->gui().captureGemWindow();
         if (!img.isValid()) {
             bridge->sendReply("/pd/gem_capture/reply/" + correlationId, juce::String("error:no_gem_window"));
             return;
@@ -964,7 +984,8 @@ void MCPBridge::pdGemCapture(const juce::String& action, const juce::OSCMessage&
             return;
         }
         fos.flush();
-        bridge->sendReply("/pd/gem_capture/reply/" + correlationId, tmpFile.getFullPathName());
+        bridge->sendReply("/pd/gem_capture/reply/" + correlationId,
+            juce::Array<juce::var> { juce::var(tmpFile.getFullPathName()), juce::var(source) });
 #else
         bridge->sendReply("/pd/gem_capture/reply/" + correlationId, juce::String("error:gem_disabled"));
 #endif
