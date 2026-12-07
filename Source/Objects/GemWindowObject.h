@@ -58,18 +58,8 @@ public:
     {
         auto const b = getLocalBounds().toFloat();
 
-        // Dark background placeholder
-        nanovg::nvgDrawRoundedRect(nvg,
-            b.getX(), b.getY(), b.getWidth(), b.getHeight(),
-            nanovg::nvgRGBf(0.05f, 0.05f, 0.05f),
-            nanovg::nvgRGBf(0.15f, 0.15f, 0.15f),
-            getPlugDataLook(*this).getObjectCornerRadius());
-
-        if (!gemCanvas)
-            return;
-
         // Pull new pixel data if available
-        if (gemCanvas->frameDirty.load()) {
+        if (gemCanvas && gemCanvas->frameDirty.load()) {
             int w = 0, h = 0;
             if (gemCanvas->pullPixels(rgbaBuffer, w, h) && !rgbaBuffer.empty()) {
                 if (nvgImage < 0 || w != texW || h != texH) {
@@ -83,6 +73,20 @@ public:
                 }
             }
         }
+
+        // Dark background placeholder, unless the picture is see-through ([gemwin] `color r g b 0`):
+        // then the patch behind the box has to show, and the pixels are premultiplied for that.
+        bool const transparent = gemCanvas && nvgImage >= 0 && gemCanvas->transparentFrame.load();
+        if (!transparent) {
+            nanovg::nvgDrawRoundedRect(nvg,
+                b.getX(), b.getY(), b.getWidth(), b.getHeight(),
+                nanovg::nvgRGBf(0.05f, 0.05f, 0.05f),
+                nanovg::nvgRGBf(0.15f, 0.15f, 0.15f),
+                getPlugDataLook(*this).getObjectCornerRadius());
+        }
+
+        if (!gemCanvas)
+            return;
 
         if (nvgImage < 0)
             return;
