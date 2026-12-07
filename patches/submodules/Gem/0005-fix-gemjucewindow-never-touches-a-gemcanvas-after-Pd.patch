@@ -1,0 +1,260 @@
+From ff5c4b87ce2d78bbadbdd6e21390ec83c01ba0fb Mon Sep 17 00:00:00 2001
+From: Alphi <fork@localhost>
+Date: Sun, 6 Dec 2026 23:52:21 +0100
+Subject: [PATCH 2/2] fix: gemjucewindow never touches a [gemcanvas] after Pd
+ freed it
+
+When a [gemcanvas] is deleted, gemcanvas_free ran deactivate() and ~GemCanvas()
+and Pd freed the object, but the window's m_activeCanvas still pointed at it.
+The next render() went through checkEmbedState -> m_activeCanvas->destroyFBO()
+(or beginFrame / endFrame) on freed memory. With two canvases it was worse:
+the window only reacted when "a canvas" appeared or disappeared, so after a
+second canvas took over s_active it kept rendering into the first one, and
+deleting that one sent beginFrame to freed memory.
+
+AddressSanitizer on the scratch relink of the previous patch (0004):
+  GUI delete of the only canvas:  heap-use-after-free READ in
+    GemCanvas::destroyFBO <- gemjucewindow::checkEmbedState <- render
+  two canvases, delete the first: heap-use-after-free READ in
+    GemCanvas::beginFrame <- gemjucewindow::render
+Both are gone with this patch (same runs, no report).
+
+Fix:
+- GemCanvas::detachHook (new member at the END of the struct): the window
+  that renders into a canvas sets it; deactivate() calls it, outside the
+  s_mutex lock and while the canvas is still valid. gemjucewindow::releaseCanvas
+  forgets the pointer first, then deletes the FBO names under makeCurrent()
+  (released again by doneCurrent() unless mid-frame), or just forgets them
+  when the context is busy or gone. destroyMess clears the hook, so a canvas
+  that outlives its window holds no pointer into it.
+- checkEmbedState switches whenever getActive() != m_activeCanvas (not only
+  null / non-null): the old canvas, if alive, loses its FBO and hook, the
+  new one is attached. The desktop window is hidden / shown from the state
+  afterwards.
+- The canvas callbacks use the canvas they live in, not m_activeCanvas (which
+  can be null while a no-longer-active canvas still gets mouse events).
+
+Still open, outside Gem: GemCanvasObject (Source/Objects/GemWindowObject.h)
+keeps a raw GemCanvas* from update(); it is only valid until the object is
+freed.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/Output/gemjucewindow.h | 170 ++++++++++++++++++++++++-------------
+ 1 file changed, 111 insertions(+), 59 deletions(-)
+
+diff --git a/src/Output/gemjucewindow.h b/src/Output/gemjucewindow.h
+index 9cff0df..4704c7f 100644
+--- a/src/Output/gemjucewindow.h
++++ b/src/Output/gemjucewindow.h
+@@ -58,6 +58,10 @@ struct GemCanvas
+     // through the same header, and a mid-struct insert shifts every field behind it.
+     std::uint64_t m_fboContext = 0; // generation of the GL context that owns the FBO names
+ 
++    // Set by the gemjucewindow that renders into this canvas; called (Pd lock held) when the
++    // canvas stops existing, while it is still valid, so the window never keeps a dangling pointer.
++    std::function<void(GemCanvas*)> detachHook;
++
+     void activate()
+     {
+         std::lock_guard<std::mutex> lock(s_mutex);
+@@ -66,10 +70,18 @@ struct GemCanvas
+ 
+     void deactivate()
+     {
+-        std::lock_guard<std::mutex> lock(s_mutex);
+-        auto* this_pd = libpd_this_instance();
+-        if (s_active[this_pd] == this)
+-            s_active[this_pd] = nullptr;
++        {
++            std::lock_guard<std::mutex> lock(s_mutex);
++            auto* this_pd = libpd_this_instance();
++            if (s_active[this_pd] == this)
++                s_active[this_pd] = nullptr;
++        }
++
++        // Outside the lock: the window's reaction may ask for the active canvas itself.
++        if (auto hook = std::move(detachHook)) {
++            detachHook = nullptr;
++            hook(this);
++        }
+     }
+ 
+     void createFBO(int w, int h)
+@@ -660,67 +672,98 @@ class GEM_EXPORT gemjucewindow : public GemWindow
+         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(Window)
+     };
+ 
++    // Pd lock held, GL context current (called from render()).
+     void checkEmbedState()
+     {
+         GemCanvas* canvas = GemCanvas::getActive();
+ 
+-        if (canvas && !m_activeCanvas) {
+-            // A gemcanvas just appeared → hide the desktop window
+-            m_activeCanvas = canvas;
+-
+-            canvas->scale = m_window->glContext().getRenderingScale();
+-            canvas->requestedWidth = m_window->getWidth();
+-            canvas->requestedHeight = m_window->getHeight();
+-            canvas->mouseCallback = [this](juce::MouseEvent const& e, bool down) {
+-                float scale = m_activeCanvas->scale;
+-                mouseposCallback(e.x * scale, e.y * scale);
+-                int btn = e.mods.isRightButtonDown() ? 2 : e.mods.isMiddleButtonDown() ? 1 : 0;
+-                mousebuttonCallback(btn, down, 0);
+-            };
+-            canvas->motionCallback = [this](juce::MouseEvent const& e) {
+-                float scale = m_activeCanvas->scale;
+-                mouseposCallback(e.x * scale, e.y * scale);
+-            };
+-            canvas->scrollCallback = [this](juce::MouseEvent const& e, juce::MouseWheelDetails const& wheel) {
+-                scrollCallback(wheel.deltaX, wheel.deltaY);
+-            };
+-            canvas->keyCallback = [this](juce::KeyPress const& key) {
+-                std::string keyDescription = key.getTextDescription().fromLastOccurrenceOf(" ", false, false).toStdString();
+-                int keyNum = key.getKeyCode();
+-                Window::convertKeyCode(keyNum, keyDescription);
+-                keyCallback(keyNum, 1, keyDescription);
+-            };
+-            canvas->keyUpCallback = [this](juce::KeyPress const& key) {
+-                std::string keyDescription = key.getTextDescription().fromLastOccurrenceOf(" ", false, false).toStdString();
+-                int keyNum = key.getKeyCode();
+-                Window::convertKeyCode(keyNum, keyDescription);
+-                keyCallback(keyNum, 0, keyDescription);
+-            };
+-
+-            if (m_window && !m_windowHidden) {
+-                m_windowHidden = true;
+-                juce::MessageManager::callAsync(
+-                    [safe = juce::Component::SafePointer<Window>(m_window)] {
+-                        if (auto* win = safe.getComponent()) win->setNativeVisible(false);
+-                    });
++        // The canvas this window renders into changed: a new one appeared, the active one was
++        // deleted (releaseCanvas() has already forgotten it), or a second one took over. Compare
++        // pointers, not "null or not": two canvases are two different FBO targets.
++        if (canvas != m_activeCanvas) {
++            if (m_activeCanvas) {
++                // Still alive here (a deleted one is gone from m_activeCanvas already).
++                m_activeCanvas->detachHook = nullptr;
++                m_activeCanvas->destroyFBO();
++                m_activeCanvas = nullptr;
+             }
++            if (canvas)
++                attachCanvas(canvas);
+         }
+-        else if (!canvas && m_activeCanvas) {
+-            // gemcanvas was deleted → clean up FBO, show desktop window
+-            makeCurrent();
+-            m_activeCanvas->destroyFBO();
+-            m_activeCanvas = nullptr;
+ 
+-            if (m_window && m_windowHidden) {
+-                m_windowHidden = false;
+-                juce::MessageManager::callAsync(
+-                    [safe = juce::Component::SafePointer<Window>(m_window)] {
+-                        if (auto* win = safe.getComponent()) {
+-                            win->setNativeVisible(true);
+-                            win->resized();
+-                        }
+-                    });
+-            }
++        if (m_window && m_activeCanvas && !m_windowHidden) {
++            // A gemcanvas is drawing for us: hide the desktop window
++            m_windowHidden = true;
++            juce::MessageManager::callAsync(
++                [safe = juce::Component::SafePointer<Window>(m_window)] {
++                    if (auto* win = safe.getComponent()) win->setNativeVisible(false);
++                });
++        } else if (m_window && !m_activeCanvas && m_windowHidden) {
++            // No gemcanvas any more: show the desktop window again
++            m_windowHidden = false;
++            juce::MessageManager::callAsync(
++                [safe = juce::Component::SafePointer<Window>(m_window)] {
++                    if (auto* win = safe.getComponent()) {
++                        win->setNativeVisible(true);
++                        win->resized();
++                    }
++                });
++        }
++    }
++
++    void attachCanvas(GemCanvas* canvas)
++    {
++        m_activeCanvas = canvas;
++        canvas->detachHook = [this](GemCanvas* c) { releaseCanvas(c); };
++
++        canvas->scale = m_window->glContext().getRenderingScale();
++        canvas->requestedWidth = m_window->getWidth();
++        canvas->requestedHeight = m_window->getHeight();
++        // The callbacks live inside the canvas and may fire for a canvas that is no longer the
++        // active one: they use the canvas they belong to, never m_activeCanvas (can be null).
++        canvas->mouseCallback = [this, canvas](juce::MouseEvent const& e, bool down) {
++            float scale = canvas->scale;
++            mouseposCallback(e.x * scale, e.y * scale);
++            int btn = e.mods.isRightButtonDown() ? 2 : e.mods.isMiddleButtonDown() ? 1 : 0;
++            mousebuttonCallback(btn, down, 0);
++        };
++        canvas->motionCallback = [this, canvas](juce::MouseEvent const& e) {
++            float scale = canvas->scale;
++            mouseposCallback(e.x * scale, e.y * scale);
++        };
++        canvas->scrollCallback = [this](juce::MouseEvent const& e, juce::MouseWheelDetails const& wheel) {
++            scrollCallback(wheel.deltaX, wheel.deltaY);
++        };
++        canvas->keyCallback = [this](juce::KeyPress const& key) {
++            std::string keyDescription = key.getTextDescription().fromLastOccurrenceOf(" ", false, false).toStdString();
++            int keyNum = key.getKeyCode();
++            Window::convertKeyCode(keyNum, keyDescription);
++            keyCallback(keyNum, 1, keyDescription);
++        };
++        canvas->keyUpCallback = [this](juce::KeyPress const& key) {
++            std::string keyDescription = key.getTextDescription().fromLastOccurrenceOf(" ", false, false).toStdString();
++            int keyNum = key.getKeyCode();
++            Window::convertKeyCode(keyNum, keyDescription);
++            keyCallback(keyNum, 0, keyDescription);
++        };
++    }
++
++    // Pd lock held, from GemCanvas::deactivate() while the canvas is being freed: after this
++    // returns Pd frees it, so nothing of this window may point at it any more. Runs on whatever
++    // thread deletes the object (message thread for a GUI delete), not necessarily mid-frame.
++    void releaseCanvas(GemCanvas* c)
++    {
++        if (c != m_activeCanvas)
++            return;
++        m_activeCanvas = nullptr;
++
++        if (makeCurrent()) {
++            c->destroyFBO();
++            doneCurrent(); // not released mid-frame on this thread, see doneCurrent()
++        } else {
++            // Context busy on another thread (or no window): the names cannot be deleted from
++            // here. They are not touched again; they die with the context.
++            c->forgetFBO();
+         }
+     }
+ 
+@@ -1049,10 +1092,19 @@ public:
+     void destroyMess(void) override
+     {
+         cancelPendingCreate(); // a destroy before the window exists: the queued construction is dropped
+-        if (!m_window) return;
++        if (!m_window) {
++            // No context to delete anything in; the canvas must not keep a hook into this object.
++            if (m_activeCanvas) {
++                m_activeCanvas->detachHook = nullptr;
++                m_activeCanvas->forgetFBO();
++                m_activeCanvas = nullptr;
++            }
++            return;
++        }
+ 
+         if (m_activeCanvas) {
+             makeCurrent();
++            m_activeCanvas->detachHook = nullptr; // the canvas may outlive this window
+             m_activeCanvas->destroyFBO();
+             m_activeCanvas = nullptr;
+         }
+-- 
+2.34.1
+

@@ -1,0 +1,293 @@
+From c99e58c3ad7db4718b9f20941e201ea7120866a7 Mon Sep 17 00:00:00 2001
+From: Alphi <fork@localhost>
+Date: Sun, 6 Dec 2026 23:34:19 +0100
+Subject: [PATCH 1/2] fix: hiding the desktop window under a [gemcanvas] no
+ longer rebuilds the GL context
+
+With a [gemcanvas] on the patch the Gem window is hidden and the canvas
+draws into an FBO. checkEmbedState hid it with Component::setVisible(false),
+and JUCE answers that with CachedComponentImage::releaseResources(), which
+for an externally driven OpenGLContext runs shutdownOnThread() (eglDestroyContext,
+jassert at juce_OpenGLContext.cpp:207). The next frame's checkThread() then
+builds a brand-new context. Everything set up in the old one is gone:
+
+- Bug "background stays black": [gemwin] sets the clear colour once
+  (GEMglClearColor in windowInit / `color`); the new context has the default
+  clear colour (0,0,0,0).
+- Bug "[gemjucewindow]: invalid operation [0x0502] every frame": GemCanvas
+  keeps its FBO name across the rebuild, but the name belongs to the dead
+  context. glBindFramebuffer(stale name) fails or binds an empty,
+  incomplete FBO, glReportError prints it at the start of every frame. On
+  Mesa (headless repro, MESA_DEBUG=1): glClear / glReadPixels
+  GL_INVALID_FRAMEBUFFER_OPERATION (incomplete framebuffer), glBegin
+  GL_INVALID_FRAMEBUFFER_OPERATION, glEnd GL_INVALID_OPERATION, ~30 per second,
+  and an empty picture.
+
+Fix:
+- Window::setNativeVisible() hides and shows the native window through the
+  ComponentPeer, not the Component (keyboard focus is given away first).
+  The component stays visible and attached, the context lives on, clear
+  colour and FBO survive, and the desktop window comes back with its
+  picture when the canvas is deleted. Without a native window yet the wish
+  is logged once and retried from the window's 30 Hz timer.
+- GemCanvas::beginFrame drops FBO names that belong to another context
+  generation (Window::checkThread bumps it when the native context
+  changes; glIsFramebuffer is the backstop when a rebuilt context reuses
+  the pointer) and creates them again. It cannot bring back what a
+  rebuild loses (clear colour, textures, display lists), it only avoids the
+  stale FBO.
+- render() returns when makeCurrent() fails (the "busy" path of 0003)
+  instead of running a frame without a context: the guard would otherwise
+  see glIsFramebuffer == 0 and leak live FBO names.
+- A window created while a [gemcanvas] exists (destroy + create) starts
+  hidden, so it does not flash before the first frame hides it.
+- New GemCanvas members sit at the END of the struct: the host
+  (Source/Objects/GemWindowObject.h) reads it through this header, and a
+  mid-struct insert shifts its fields (seen in a partial relink as
+  std::bad_alloc at startup).
+
+Verified with the build clone's libplugdata_core.a, Setup.cpp recompiled and
+the standalone relinked in a scratch dir, headless (Xvfb + Mesa llvmpipe),
+scratch-tests/gem-canvas-demo.pd: before, black box, 5616 glBegin/glEnd and
+468 glClear/glReadPixels errors in 25 s; after, cream background
+(245,237,217 = 0.96 0.93 0.85), the three shapes drawn, 0 GL errors, no JUCE
+assertion; deleting the [gemcanvas] shows the desktop window again with
+the same picture. Ablation: the stale-FBO guard with the old hide gives 0
+errors but a pure black background (the clear colour died with the
+context). The hide fix without the guard was not run on its own. The
+owner's NVIDIA machine was not available: there the stale name most likely
+shows as the reported 0x0502 (glBindFramebuffer on a name of another
+context), which is reasoning, not a repro.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/Output/gemjucewindow.h | 109 ++++++++++++++++++++++++++++++++++---
+ 1 file changed, 101 insertions(+), 8 deletions(-)
+
+diff --git a/src/Output/gemjucewindow.h b/src/Output/gemjucewindow.h
+index 854374f..9cff0df 100644
+--- a/src/Output/gemjucewindow.h
++++ b/src/Output/gemjucewindow.h
+@@ -7,6 +7,7 @@
+ 
+ #include <juce_gui_basics/juce_gui_basics.h>
+ #include <juce_opengl/juce_opengl.h>
++#include <cstdint>
+ using namespace juce::gl;
+ 
+ #include "../Base/GemWindow.h"
+@@ -53,6 +54,10 @@ struct GemCanvas
+     std::function<void(juce::KeyPress const& k)> keyCallback;
+     std::function<void(juce::KeyPress const& k)> keyUpCallback;
+ 
++    // New members go at the END: the host (Source/Objects/GemWindowObject.h) reads this struct
++    // through the same header, and a mid-struct insert shifts every field behind it.
++    std::uint64_t m_fboContext = 0; // generation of the GL context that owns the FBO names
++
+     void activate()
+     {
+         std::lock_guard<std::mutex> lock(s_mutex);
+@@ -103,16 +108,38 @@ struct GemCanvas
+         m_fboWidth = m_fboHeight = 0;
+     }
+ 
+-    bool beginFrame(int& outW, int& outH)
++    // Drop the names without touching GL: the context that owned them is gone (or cannot be
++    // made current), so there is nothing left to delete.
++    void forgetFBO()
++    {
++        m_fbo = m_fboTexture = m_fboDepthRB = 0;
++        m_fboWidth = m_fboHeight = 0;
++    }
++
++    // contextGeneration identifies the GL context this frame runs in (gemjucewindow::Window
++    // bumps it whenever the native context is rebuilt). A GL context must be current.
++    bool beginFrame(int& outW, int& outH, std::uint64_t contextGeneration)
+     {
+         int rw = requestedWidth.load() * scale;
+         int rh = requestedHeight.load() * scale;
+         if (rw < 1) rw = 500;
+         if (rh < 1) rh = 500;
+ 
++        // The FBO names belong to the GL context that made them. If that context was rebuilt
++        // they are dead: glBindFramebuffer then either fails (GL_INVALID_OPERATION, the frame is
++        // drawn into the window's own surface) or binds a fresh empty, incomplete FBO. Nothing is
++        // deleted, the old context took the objects with it. The generation is the primary test
++        // (a rebuilt context may hand out the same names again); glIsFramebuffer, only valid
++        // because the caller made a context current, catches a rebuild the generation missed.
++        // This avoids the stale FBO only: a rebuilt context still has lost everything else that
++        // was set up once in the old one (clear colour, textures, display lists of Gem objects).
++        if (m_fbo && (m_fboContext != contextGeneration || !glIsFramebuffer(m_fbo)))
++            forgetFBO();
++
+         // Create or resize
+         if (!m_fbo || rw != m_fboWidth || rh != m_fboHeight) {
+             createFBO(rw, rh);
++            m_fboContext = contextGeneration;
+         }
+ 
+         if (!m_fbo) return false;
+@@ -237,6 +264,34 @@ class GEM_EXPORT gemjucewindow : public GemWindow
+         bool m_shiftDown = false, m_ctrlDown = false, m_altDown = false, m_cmdDown = false;
+         float m_lastScale = 1.0f;
+         std::atomic<int> m_lastW, m_lastH;;
++        std::atomic<std::uint64_t> m_contextGeneration { 0 };
++        void* m_lastRawContext = nullptr;
++        std::atomic<bool> m_wantNativeVisible { true };
++        bool m_nativeVisible = true; // what the native window is doing now (message thread)
++        bool m_loggedNoPeer = false;
++
++        void applyNativeVisible()
++        {
++            const bool want = m_wantNativeVisible.load();
++            if (want == m_nativeVisible)
++                return;
++
++            auto* peer = getPeer();
++            if (peer == nullptr) {
++                if (!m_loggedNoPeer)
++                    juce::Logger::writeToLog(juce::String("gemjucewindow: no native window yet, will ")
++                                             + (want ? "show" : "hide") + " it as soon as there is one");
++                m_loggedNoPeer = true;
++                return;
++            }
++
++            if (!want)
++                giveAwayKeyboardFocus(); // Component::setVisible(false) does this; we bypass it
++            peer->setVisible(want);
++            m_nativeVisible = want;
++            m_loggedNoPeer = false;
++        }
++
+         // Cleared (under the Pd lock) by destroyMess(): the window may outlive its owner by one
+         // message-thread hop, and every callback below checks it after taking the Pd lock.
+         std::atomic<gemjucewindow*> m_owner;
+@@ -328,6 +383,7 @@ class GEM_EXPORT gemjucewindow : public GemWindow
+         {
+             m_glContext.shutdownOnThread();
+             m_activeThread = nullptr;
++            ++m_contextGeneration;
+         }
+ 
+         void swapBuffers() {
+@@ -337,6 +393,22 @@ class GEM_EXPORT gemjucewindow : public GemWindow
+ 
+         juce::OpenGLContext& glContext() { return m_glContext; }
+ 
++        // Hide or show the native window WITHOUT Component::setVisible(). Hiding the component
++        // makes JUCE call CachedComponentImage::releaseResources(), which shuts an externally
++        // driven GL context down (eglDestroyContext). The next frame then runs in a brand-new
++        // context: the clear colour is back to the default and the canvas FBO is gone. The
++        // component stays "visible" and attached, so the context lives on while the window is
++        // not on screen. Message thread only. Without a native window yet the wish is kept and
++        // applied by timerCallback() as soon as there is one (and said once, not lost silently).
++        void setNativeVisible(bool shouldBeVisible)
++        {
++            m_wantNativeVisible = shouldBeVisible;
++            applyNativeVisible();
++        }
++
++        // Bumped whenever the native GL context is created or rebuilt (see checkThread).
++        std::uint64_t contextGeneration() const { return m_contextGeneration.load(); }
++
+         gemjucewindow* owner() const { return m_owner.load(); }
+         bool isUserResizing() const { return m_userResizing.load(); }
+         void detachOwner() { m_owner = nullptr; }
+@@ -383,6 +455,14 @@ class GEM_EXPORT gemjucewindow : public GemWindow
+             // This is idempotent and must also be retried when JUCE has recreated the
+             // native context after a visibility or peer change.
+             m_glContext.initialiseOnThread();
++
++            // A different native context than the one before: whatever lives in the old one
++            // (FBOs, clear colour, ...) is gone. Pointer reuse can hide a rebuild from this
++            // check, which is why GemCanvas::beginFrame also asks GL itself.
++            if (auto* raw = m_glContext.getRawContext(); raw != m_lastRawContext) {
++                m_lastRawContext = raw;
++                ++m_contextGeneration;
++            }
+         }
+ 
+         void setThis() const { libpd_set_instance(m_pdInstance); }
+@@ -547,6 +627,8 @@ class GEM_EXPORT gemjucewindow : public GemWindow
+ 
+         // Poll for key-up events (~30 Hz) since JUCE has no key-release event
+         void timerCallback() override {
++            applyNativeVisible(); // a hide/show that had no native window yet
++
+             auto mods = juce::ModifierKeys::getCurrentModifiers();
+ 
+             auto checkModifier = [&](bool& currentState, bool newState, int glfwCode, std::string name) {
+@@ -619,7 +701,7 @@ class GEM_EXPORT gemjucewindow : public GemWindow
+                 m_windowHidden = true;
+                 juce::MessageManager::callAsync(
+                     [safe = juce::Component::SafePointer<Window>(m_window)] {
+-                        if (auto* win = safe.getComponent()) win->setVisible(false);
++                        if (auto* win = safe.getComponent()) win->setNativeVisible(false);
+                     });
+             }
+         }
+@@ -634,7 +716,7 @@ class GEM_EXPORT gemjucewindow : public GemWindow
+                 juce::MessageManager::callAsync(
+                     [safe = juce::Component::SafePointer<Window>(m_window)] {
+                         if (auto* win = safe.getComponent()) {
+-                            win->setVisible(true);
++                            win->setNativeVisible(true);
+                             win->resized();
+                         }
+                     });
+@@ -771,13 +853,17 @@ public:
+     {
+       if(!m_window || m_window->isUserResizing()) return; // don't render while the user drags the window edge
+       if (!makeCurrent()) {
+-          // Current on another thread (see doneCurrent): say so once instead of drawing nothing silently.
++          // Current on another thread (see doneCurrent): say so once instead of drawing nothing
++          // silently. No GL context is current here, so no frame is drawn at all: GL calls
++          // without a context do nothing (or lie, e.g. glIsFramebuffer), and Gem's own render
++          // would fail makeCurrent as well.
+           if (!m_reportedBusy)
+               error("GL context is busy on another thread, the window cannot draw");
+           m_reportedBusy = true;
+-      } else {
+-          m_reportedBusy = false;
++          juce::OpenGLContext::deactivateCurrentContext();
++          return;
+       }
++      m_reportedBusy = false;
+       m_frameThread = juce::Thread::getCurrentThreadId();
+       m_window->checkScale();
+ 
+@@ -785,7 +871,7 @@ public:
+ 
+       // If a canvas is active, let it bind its FBO and set the viewport
+       int fboW = 0, fboH = 0;
+-      bool embedded = m_activeCanvas && m_activeCanvas->beginFrame(fboW, fboH);
++      bool embedded = m_activeCanvas && m_activeCanvas->beginFrame(fboW, fboH, m_window->contextGeneration());
+ 
+       if (embedded) {
+           // Notify Gem of the FBO dimensions (only when they change)
+@@ -881,7 +967,7 @@ public:
+     Window* constructWindow()
+     {
+         // Message thread, Pd lock held (resized() from setBounds re-takes it: recursive).
+-        return new Window(
++        auto* win = new Window(
+             juce::Rectangle<int>(
+                 m_xoffset, m_yoffset,
+                 m_width  ? (int)m_width  : 500,
+@@ -889,6 +975,13 @@ public:
+             m_border != 0,
+             m_pdInstance,
+             this);
++
++        // A [gemcanvas] is already there (destroy + create): the desktop window must not show up
++        // for the frames until checkEmbedState hides it.
++        m_windowHidden = GemCanvas::getActive() != nullptr;
++        if (m_windowHidden)
++            win->setNativeVisible(false);
++        return win;
+     }
+ 
+     bool create(void) override
+-- 
+2.34.1
+
